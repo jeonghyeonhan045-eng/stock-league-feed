@@ -115,6 +115,8 @@ def _buy_weight(p: Portfolio, t, w, ctx, why, cooldown=True):
         return
     if p.qty(t) == 0 and earnings_soon(ctx, t):
         return  # no fresh position into a binary earnings event
+    if p.qty(t) and p.entry.get(t) == ctx.date:
+        return  # already bought today: a staged entry waits at least a trading day
     why = why + fund_txt(ctx, t)
     px = ctx.px[t]
     have = p.qty(t) * px

@@ -299,6 +299,59 @@ def smallcap(p, ctx):
         _buy_weight(p, t, 0.13, ctx, f"50일선 위 성장주, 3개월 {f(s.get('ret63'))}%, RSI {f(s.get('rsi14'),0)}")
 
 
+def dividend(p, ctx):
+    """배당형: 배당을 꾸준히 늘려온 회사를 모아 배당을 재투자한다. 배당 삭감이나 큰 하락이면 판다."""
+    for t in list(p.holdings):
+        f_ = fu(ctx, t); s = ctx.tech.get(t, {}); h = p.holdings[t]
+        if not _ok(ctx, t):
+            continue
+        if f_.get("divLast4") and f_.get("divPrev4") and f_["divLast4"] < f_["divPrev4"] * 0.9:
+            _sell_all(p, t, ctx, f"배당 삭감: 최근 4회 합 ${f_['divLast4']:.2f} < 직전 4회 ${f_['divPrev4']:.2f}의 90%, 보유 근거 소멸")
+        elif ctx.px[t] < h.avg * (1 + stop_level(-22, s, _k(p)["stop_mult"]) / 100):
+            _sell_all(p, t, ctx, f"평단 ${h.avg:.2f} 대비 {f((ctx.px[t]/h.avg-1)*100)}%: 배당으로 메울 수 없는 하락, 손절")
+    if p.cash < 0.04 * p.value_usd() and p.holdings:
+        return
+    cands = []
+    for t in STYLE["dividend"]:
+        if not _ok(ctx, t) or p.qty(t) or p.cooling(t, ctx.date):
+            continue
+        f_ = fu(ctx, t); s = ctx.tech[t]
+        y = f_.get("divYield") or 0
+        if t == "SCHD":
+            y = 3.5
+        if not (2.0 <= y <= 9.0):
+            continue  # too little to matter, or a yield trap
+        payout = f_.get("payout")
+        reit = "REIT" in (f_.get("industry") or "") or (f_.get("sector") == "Real Estate")
+        if payout is not None and not reit and not (0 < payout < 0.85):
+            continue  # paying out more than it earns (or losing money)
+        if t != "SCHD" and (f_.get("divGrowthYears") is None or f_["divGrowthYears"] < 3):
+            continue  # no verified record of raising the dividend: wait for the data
+        if f_.get("divLast4") and f_.get("divPrev4") and f_["divLast4"] < f_["divPrev4"] * 0.97:
+            continue
+        if not (s.get("sma200") and ctx.px[t] > s["sma200"] * 0.9) or (s.get("rsi14") or 50) >= 65:
+            continue  # not a falling knife, not chasing
+        if earnings_soon(ctx, t):
+            continue
+        cands.append(t)
+    if not cands:
+        return
+    def pr(vals):
+        o = sorted(vals); return lambda v: (o.index(v) + 1) / len(o)
+    yv = {t: (fu(ctx, t).get("divYield") or 3.5) for t in cands}
+    gv = {t: min(fu(ctx, t).get("divGrowthYears") or 0, 10) for t in cands}
+    sv = {t: -(fu(ctx, t).get("payout") or 0.6) for t in cands}
+    ry, rg, rs = pr(list(yv.values())), pr(list(gv.values())), pr(list(sv.values()))
+    cands.sort(key=lambda t: -(0.4 * ry(yv[t]) + 0.35 * rg(gv[t]) + 0.25 * rs(sv[t])))
+    for t in cands[:max(0, 12 - len(p.holdings))]:
+        f_ = fu(ctx, t); s = ctx.tech[t]
+        _buy_weight(p, t, 0.08, ctx,
+                    (f"배당수익률 {f(yv[t])}%, 배당 {gv[t]}년 연속 증가" if t != "SCHD" else "미국 배당성장 ETF, 배당수익률 약 3.5%")
+                    + (f", 5년 배당 성장 연 {f(f_.get('divCagr5'))}%" if f_.get("divCagr5") is not None else "")
+                    + (f", 배당성향 {f((f_.get('payout') or 0)*100,0)}%" if f_.get("payout") else "")
+                    + f", 200일선 대비 {f((ctx.px[t]/s['sma200']-1)*100)}%, RSI {f(s.get('rsi14'),0)}")
+
+
 def claude_proxy(p, ctx):
     """Backtest stand-in for Claude's discretionary book: regime switching on trend + mood."""
     if ctx.day % 5:
@@ -457,7 +510,7 @@ def _days(a, b):
 
 
 DECIDE = {"pure_a": discretionary, "pure_b": discretionary, "balanced": balanced, "aggressive": aggressive, "defensive": defensive, "value": value,
-          "contrarian": contrarian, "smallcap": smallcap, "claude": claude_proxy, "spy": spy, "me": me,
+          "contrarian": contrarian, "smallcap": smallcap, "dividend": dividend, "claude": claude_proxy, "spy": spy, "me": me,
           "clone_hold": clone_hold, "clone_swing": clone_swing, "clone_reset": clone_reset}
 DECIDE.update({k: sector(k) for k in SECTORS})
 
@@ -494,7 +547,7 @@ def init_me_like(p: Portfolio, ctx: Ctx, account: dict):
             p.entry[t] = ctx.date
     p.check()
 
-CAPS = {"balanced": .15, "aggressive": .25, "smallcap": .18, "value": .18, "contrarian": .18, "claude": .40}
+CAPS = {"dividend": .12, "balanced": .15, "aggressive": .25, "smallcap": .18, "value": .18, "contrarian": .18, "claude": .40}
 CAPS.update({k: .22 for k in SECTORS})
 
 

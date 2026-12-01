@@ -48,6 +48,10 @@ def dossier(t, f: dict, r: dict, close: pd.Series | None, vol: pd.Series | None)
     d = {"t": t, "sector": f.get("sector"), "industry": f.get("industry"), "mcap": f.get("mcap")}
     # valuation
     d["valuation"] = {k: f.get(k) for k in ("per", "fwdPer", "peg2", "pbr", "fcfYield", "divYield") if f.get(k) is not None}
+    # latest-year growth and last surprise from the daily fundamentals: used when the deep history is missing
+    d["fundGrowth"] = {"rev": None if f.get("revGrowth") is None else round(f["revGrowth"] * 100, 1),
+                       "eps": None if f.get("epsGrowth") is None else round(f["epsGrowth"] * 100, 1),
+                       "surprise": f.get("lastSurprisePct")}
     # growth: quarterly YoY
     q = r.get("quarters") or []
     yoy = [x for x in q if x.get("revYoY") is not None]
@@ -134,6 +138,9 @@ def score_all(dossiers: dict):
             return d["beats"] / d["reports"] if d.get("reports") else None
         if k in ("ret126", "ret63", "off_high252"):
             return (d.get("price") or {}).get(k)
+        fg = d.get("fundGrowth") or {}
+        if d.get(k) is None and k in ("revYoYLast", "epsCAGR", "avgSurprise"):
+            return fg.get({"revYoYLast": "rev", "epsCAGR": "eps", "avgSurprise": "surprise"}[k])
         return d.get(k)
 
     for t, d in dossiers.items():
@@ -147,7 +154,8 @@ def score_all(dossiers: dict):
                     parts.append(r[t])
             sc[name] = round(st.mean(parts)) if parts else None
         have = [v for v in sc.values() if v is not None]
-        sc["total"] = round(st.mean(have)) if have else None
+        # a total needs at least 4 of the 5 parts, so one strong part cannot carry a half-empty score
+        sc["total"] = round(st.mean(have)) if len(have) >= 4 else None
         d["scores"] = sc
         d["peers"] = len(g)
 
@@ -160,6 +168,12 @@ def summary_ko(d) -> dict:
     if d.get("revYoYTrend"):
         tr = " → ".join(f"{x:+.0f}%" for x in d["revYoYTrend"])
         lines.append(f"최근 분기 매출 전년비 {tr}" + (" (가속)" if (d.get("revAccel") or 0) > 3 else " (둔화)" if (d.get("revAccel") or 0) < -3 else ""))
+    fg = d.get("fundGrowth") or {}
+    if not d.get("revYoYTrend") and (fg.get("rev") is not None or fg.get("eps") is not None):
+        lines.append("최근 매출 성장 " + ("?" if fg.get("rev") is None else f"{fg['rev']:+.0f}%")
+                     + ", EPS 성장 " + ("?" if fg.get("eps") is None else f"{fg['eps']:+.0f}%") + " (전년비)")
+    if not d.get("reports") and fg.get("surprise") is not None:
+        lines.append(f"직전 실적 EPS 서프라이즈 {fg['surprise']:+.1f}%")
     if d.get("revCAGR") is not None:
         lines.append(f"연간 매출 연평균 {d['revCAGR']:+.1f}% ({d['annual'][0]['year']}→{d['annual'][-1]['year']})")
     if d.get("netMarginTrend"):

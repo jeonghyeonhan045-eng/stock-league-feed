@@ -18,6 +18,8 @@ STYLE = {
     "value": ["BRK-B", "JPM", "CVX", "XOM", "PFE", "VZ", "CMCSA", "BAC", "MO", "KHC", "GM", "C", "INTC", "CVS", "T", "WFC"],
     "contrarian": ["NKE", "PFE", "INTC", "BA", "UNH", "TGT", "EL", "DIS", "PYPL", "SBUX", "CVS", "MRNA", "LULU", "ADBE", "CRM", "MRK"],
     "smallcap": ["PL", "RKLB", "ASTS", "IONQ", "OKLO", "HIMS", "SOFI", "DUOL", "TOST", "ELF", "AFRM", "RDDT", "S", "PATH", "U"],
+    "dividend": ["JNJ", "PG", "KO", "PEP", "ABBV", "XOM", "CVX", "VZ", "MO", "PM", "O", "HD", "MCD", "TXN",
+                 "MRK", "LMT", "UPS", "KMB", "CL", "PFE", "IBM", "CSCO", "USB", "PNC", "NEE", "DUK", "SO", "SCHD"],
     "claude": ["SPY", "QQQ", "IEF", "GLD", "XLK", "XLV", "XLF", "XLE", "SMH"],
 }
 
@@ -41,7 +43,7 @@ def all_tickers() -> list[str]:
 
 
 DISCRETIONARY = ["pure_a", "pure_b"]  # live-only, skipped in rule backtests
-ROSTER = (DISCRETIONARY + ["balanced", "aggressive", "defensive", "value", "contrarian", "smallcap", "claude"]
+ROSTER = (DISCRETIONARY + ["balanced", "aggressive", "defensive", "value", "contrarian", "smallcap", "dividend", "claude"]
           + list(SECTORS) + ["spy", "me", "clone_hold", "clone_swing", "clone_reset"])
 
 
@@ -86,7 +88,7 @@ def league_sector(gics: str | None, sub: str | None) -> str | None:
 def build_pools(meta: dict) -> dict:
     """meta: ticker -> {sector (GICS), sub, mcap, index:[...]}. Returns investor -> tickers."""
     B = 1e9
-    pools = {k: [] for k in list(SECTORS) + ["balanced", "aggressive", "value", "contrarian", "smallcap"]}
+    pools = {k: [] for k in list(SECTORS) + ["balanced", "aggressive", "value", "contrarian", "smallcap", "dividend"]}
     for t, m in sorted(meta.items()):
         mc = m.get("mcap") or 0
         sp = "sp500" in (m.get("index") or [])
@@ -102,6 +104,8 @@ def build_pools(meta: dict) -> dict:
             pools["contrarian"].append(t)
         if 0.3 * B <= mc <= 25 * B:
             pools["smallcap"].append(t)
+        if mc >= 5 * B and 2.0 <= (m.get("divYield") or 0) <= 9.0:
+            pools["dividend"].append(t)
     return pools
 
 

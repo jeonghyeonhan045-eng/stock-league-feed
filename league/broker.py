@@ -117,6 +117,18 @@ class Portfolio:
         self.deposits.append(d)
         return d
 
+    def dividend(self, t: str, per_share: float, ex_date: str, tax: float = 0.15):
+        """Cash dividend for shares held before the ex-date, after 15% US withholding tax
+        (the treaty rate for Korean residents). Returns the credited USD or None."""
+        h = self.holdings.get(t)
+        if not h or h.qty <= 0 or per_share <= 0:
+            return None
+        if self.entry.get(t) and self.entry[t] >= ex_date:
+            return None  # bought on/after the ex-date: no dividend
+        usd = h.qty * per_share * (1 - tax)
+        self.cash += usd
+        return round(usd, 4)
+
     def weight(self, t: str) -> float:
         v = self.value_usd()
         h = self.holdings.get(t)

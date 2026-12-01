@@ -129,7 +129,7 @@ FUND_KEYS = {
     "earningsGrowth": "epsGrowth", "earningsQuarterlyGrowth": "epsGrowthQ", "profitMargins": "margin",
     "operatingMargins": "opMargin", "returnOnEquity": "roe", "freeCashflow": "fcf", "marketCap": "mcap",
     "debtToEquity": "debtToEq", "dividendYield": "divYield", "targetMeanPrice": "target",
-    "recommendationKey": "rating", "numberOfAnalystOpinions": "analysts", "sector": "sector", "industry": "industry",
+    "recommendationKey": "rating", "payoutRatio": "payout", "dividendRate": "divRate", "exDividendDate": "exDivDate", "numberOfAnalystOpinions": "analysts", "sector": "sector", "industry": "industry",
 }
 
 
@@ -386,6 +386,41 @@ def loop(minutes, every):
         time.sleep(max(5, every - (time.time() - t0)))
 
 
+def dividend_stats(fund):
+    """For dividend payers: years of consecutive annual dividend growth (complete years, up to 10),
+    5-year dividend CAGR, and last-4 vs previous-4 payments (a cut shows up here). Added to fundamentals."""
+    cands = [t for t, f_ in fund.items() if (f_.get("divYield") or 0) >= 1.0]
+    if not cands:
+        return
+    df = yf.download(cands, period="11y", interval="1d", group_by="ticker", auto_adjust=False,
+                     progress=False, threads=True, actions=True)
+    this_year = dt.date.today().year
+    for t in cands:
+        try:
+            d = df[t]["Dividends"]; d = d[d > 0]
+        except KeyError:
+            continue
+        if len(d) < 2:
+            continue
+        yearly = d.groupby(d.index.year).sum()
+        yrs = [y for y in yearly.index if y < this_year]
+        streak = 0
+        for a, b in zip(reversed(yrs[:-1]), reversed(yrs[1:])):
+            if yearly[b] > yearly[a] * 1.001:
+                streak += 1
+            else:
+                break
+        f_ = fund[t]
+        f_["divGrowthYears"] = streak
+        f_["divYearsPaid"] = len(yrs)
+        if len(yrs) >= 6 and yearly[yrs[-6]] > 0:
+            f_["divCagr5"] = round(((yearly[yrs[-1]] / yearly[yrs[-6]]) ** 0.2 - 1) * 100, 2)
+        vals = list(d.values)
+        if len(vals) >= 8:
+            f_["divLast4"] = round(float(sum(vals[-4:])), 4)
+            f_["divPrev4"] = round(float(sum(vals[-8:-4])), 4)
+
+
 def daily():
     global TICKERS
     ensure_out("daily")
@@ -401,6 +436,8 @@ def daily():
             continue
         m = meta[t]
         m["mcap"] = f_["mcap"]
+        if f_.get("divYield"):
+            m["divYield"] = f_["divYield"]
         m.setdefault("name", f_.get("name") or t)
         m.setdefault("sector", YF_TO_GICS.get(f_.get("sector") or "", f_.get("sector")))
         m.setdefault("sub", f_.get("industry"))
@@ -410,8 +447,16 @@ def daily():
     TICKERS = sorted(set(all_tickers()) | set(meta))
     stocks = [t for t in TICKERS if t in fund and not fund[t].get("error")]
     df = yf.download(TICKERS, period="2y", interval="1d", group_by="ticker", auto_adjust=True,
-                     progress=False, threads=True)
+                     progress=False, threads=True, actions=True)
     closes = pd.DataFrame({t: df[t]["Close"] for t in TICKERS if t in df.columns.get_level_values(0)})
+    divs = {}
+    for t in TICKERS:
+        if t in df.columns.get_level_values(0) and "Dividends" in df[t].columns:
+            d = df[t]["Dividends"]; d = d[d > 0]
+            if len(d):
+                divs[t] = [[i.strftime("%Y-%m-%d"), round(float(v), 6)] for i, v in d.items()]
+    write("dividends.json", {"updated": now_iso(), "dividends": divs})
+    dividend_stats(fund)
     vols = pd.DataFrame({t: df[t]["Volume"] for t in TICKERS if t in df.columns.get_level_values(0)})
     closes.index = closes.index.strftime("%Y-%m-%d"); vols.index = vols.index.strftime("%Y-%m-%d")
     OUT.mkdir(exist_ok=True)

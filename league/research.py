@@ -152,7 +152,9 @@ def score_all(dossiers: dict):
                 r = _rank({x: val(dossiers[x], k) for x in g}, k, hb)
                 if t in r:
                     parts.append(r[t])
-            sc[name] = round(st.mean(parts)) if parts else None
+            # each part averages up to 3 measures; with fewer, pull it toward 50 so one noisy number
+            # (a one-off revenue jump, a single big surprise) cannot make a 100 on its own
+            sc[name] = round(50 + (st.mean(parts) - 50) * len(parts) / len(ms)) if parts else None
         have = [v for v in sc.values() if v is not None]
         # a total needs at least 4 of the 5 parts, so one strong part cannot carry a half-empty score
         sc["total"] = round(st.mean(have)) if len(have) >= 4 else None

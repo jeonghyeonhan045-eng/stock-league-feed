@@ -1,0 +1,29 @@
+name: feed-live
+# US pre-market 04:00 ET → after-hours 20:00 ET, quotes every 60 s.
+# Three back-to-back jobs (GitHub caps a job at 6 h). Times in UTC (EST = UTC-5; shift -1 h in US daylight time).
+on:
+  schedule:
+    - cron: "55 8 * * 1-5"    # 17:55 KST  pre-market
+    - cron: "35 14 * * 1-5"   # 23:35 KST  regular
+    - cron: "15 20 * * 1-5"   # 05:15 KST  close + after-hours
+  workflow_dispatch:
+    inputs:
+      minutes: {description: "loop length in minutes", default: "340"}
+permissions:
+  contents: write
+concurrency:
+  group: feed-live
+  cancel-in-progress: true
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - name: loop
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python feed/fetch.py loop --minutes ${{ github.event.inputs.minutes || '340' }} --every 60

@@ -1,0 +1,392 @@
+"""Rule-based decision logic for every investor.
+
+Each investor looks at chart analysis (trend, SMA, RSI, MACD, Bollinger, momentum)
+and the market mood (Fear & Greed). Nobody is forced to buy on day one: entries
+happen only when the investor's own conditions are met. Every order carries a
+reason built from the numbers that triggered it.
+
+In live runs Claude uses these signals as a starting point and adds news,
+earnings and company announcements on top; in backtests they run as-is.
+"""
+from __future__ import annotations
+import math
+from dataclasses import dataclass
+from .broker import Portfolio
+from .indicators import fear_greed_label
+from .universe import STYLE, SECTORS
+
+
+@dataclass
+class Ctx:
+    date: str            # YYYY-MM-DD
+    day: int             # trading-day index since start (cadence)
+    px: dict             # ticker -> price
+    tech: dict           # ticker -> indicator snapshot
+    fg: float | None     # fear & greed 0-100
+    fx: float
+
+
+def f(x, d=1):
+    return "?" if x is None else f"{x:.{d}f}"
+
+
+def _mood(ctx):
+    return f"공탐 {f(ctx.fg, 0)}({fear_greed_label(ctx.fg)})"
+
+
+def _ok(ctx, t):
+    p = ctx.px.get(t)
+    return p is not None and p > 0 and math.isfinite(p) and t in ctx.tech
+
+
+def _sell_all(p: Portfolio, t, ctx, why):
+    q = p.qty(t)
+    if q > 0 and _ok(ctx, t):
+        p.sell(t, q, ctx.px[t], why, ctx.date, ctx.fx)
+
+
+COOLDOWN_DAYS = 7
+
+
+def _buy_weight(p: Portfolio, t, w, ctx, why, cooldown=True):
+    """Buy up to weight w of portfolio value in t (never sells). Skips tickers sold in the last week."""
+    if not _ok(ctx, t) or (cooldown and p.cooling(t, ctx.date, COOLDOWN_DAYS)):
+        return
+    px = ctx.px[t]
+    have = p.qty(t) * px
+    want = w * p.value_usd() - have
+    q = p.max_buy_qty(px, want)
+    if q > 0 and q * px > 0.01 * p.value_usd():
+        p.buy(t, q, px, why, ctx.date, ctx.fx)
+
+
+def _stop_checks(p, ctx, stop_pct, label="손절"):
+    for t in list(p.holdings):
+        h = p.holdings[t]
+        if _ok(ctx, t) and ctx.px[t] <= h.avg * (1 + stop_pct / 100):
+            _sell_all(p, t, ctx, f"{label} {stop_pct:.0f}% 도달: 평단 ${h.avg:.2f} → ${ctx.px[t]:.2f}")
+
+
+# ---------------------------------------------------------------- style
+def balanced(p, ctx):
+    uni = [t for t in STYLE["balanced"] if _ok(ctx, t)]
+    for t in list(p.holdings):
+        s = ctx.tech.get(t, {})
+        if s.get("sma200") and ctx.px.get(t, 1e9) < s["sma200"] and (s.get("macd_hist") or 0) < 0:
+            _sell_all(p, t, ctx, f"200일선(${f(s['sma200'],2)}) 이탈 + MACD 음전환, 추세 훼손")
+    if ctx.day % 5:
+        return
+    cash_floor = 0.15 if (ctx.fg or 50) > 80 else 0.05
+    good = [t for t in uni if ctx.tech[t].get("sma200") and ctx.px[t] > ctx.tech[t]["sma200"] * 1.03
+            and (ctx.tech[t].get("macd_hist") or 0) > 0 and (ctx.tech[t].get("rsi14") or 50) < 75]
+    good.sort(key=lambda t: -(ctx.tech[t].get("ret126") or 0))
+    pick = good[:10]
+    w = (1 - cash_floor) / 10
+    for t in pick:
+        s = ctx.tech[t]
+        _buy_weight(p, t, w, ctx, f"200일선 위 우량주, RSI {f(s.get('rsi14'),0)}, 6개월 {f(s.get('ret126'))}% · {_mood(ctx)}")
+    if (ctx.fg or 50) > 80:
+        for t, h in list(p.holdings.items()):
+            if p.weight(t) > 0.15:
+                p.target(t, 0.12, ctx.px[t], f"{_mood(ctx)} 과열, 비중 {p.weight(t)*100:.0f}%→12% 축소", ctx.date, ctx.fx)
+
+
+def aggressive(p, ctx):
+    _stop_checks(p, ctx, -8)
+    for t in list(p.holdings):
+        s = ctx.tech.get(t, {})
+        if s.get("sma20") and ctx.px.get(t, 1e9) < s["sma20"] and s.get("macd_cross_dn"):
+            _sell_all(p, t, ctx, f"20일선 이탈 + MACD 데드크로스, 모멘텀 꺾임 ({f(s.get('ret5'))}% 5일)")
+    lev = {"TQQQ", "SOXL"}
+    cands = []
+    for t in STYLE["aggressive"]:
+        if not _ok(ctx, t) or p.qty(t):
+            continue
+        s = ctx.tech[t]
+        if s.get("sma50") and s.get("sma20") and ctx.px[t] > s["sma20"] * 1.01 and s["sma20"] > s["sma50"] \
+                and (s.get("rsi14") or 50) < 78 and (s.get("macd_hist") or 0) > 0:
+            cands.append(t)
+    if (ctx.fg or 50) < 25:
+        cands = [t for t in cands if t not in lev]  # no leverage in panic
+    cands.sort(key=lambda t: -(ctx.tech[t].get("ret63") or 0))
+    slots = 5 - len(p.holdings)
+    lev_w = sum(p.weight(t) for t in p.holdings if t in lev)
+    for t in cands[:max(0, slots)]:
+        if t in lev and lev_w >= 0.3:
+            continue
+        s = ctx.tech[t]
+        _buy_weight(p, t, 0.19, ctx, f"정배열(가>20일>50일), 3개월 {f(s.get('ret63'))}%, MACD+ , RSI {f(s.get('rsi14'),0)}")
+        if t in lev:
+            lev_w += 0.19
+
+
+DEF_W = {"SCHD": .18, "VIG": .08, "JNJ": .07, "PG": .07, "KO": .07, "PEP": .06, "XLU": .05, "IEF": .17, "TLT": .07, "GLD": .18}
+
+
+def defensive(p, ctx):
+    for t, w in DEF_W.items():
+        if not _ok(ctx, t):
+            continue
+        cur = p.weight(t)
+        if p.qty(t) == 0 and ctx.day == 0 and False:
+            pass
+        if abs(cur - w) > 0.05 or (p.qty(t) == 0 and p.cash > 0.05 * p.value_usd()):
+            s = ctx.tech[t]
+            why = (f"목표 {w*100:.0f}% 대비 {cur*100:.0f}%, 리밸런싱" if p.qty(t) else
+                   f"방어 자산 편입(목표 {w*100:.0f}%), 추세 {s.get('trend')} · {_mood(ctx)}")
+            p.target(t, w, ctx.px[t], why, ctx.date, ctx.fx, tol=0.02)
+
+
+def value(p, ctx):
+    traded = 0
+    for t in list(p.holdings):
+        h, s = p.holdings[t], ctx.tech.get(t, {})
+        if not _ok(ctx, t):
+            continue
+        if ctx.px[t] >= h.avg * 1.35:
+            _sell_all(p, t, ctx, f"평단 대비 +{(ctx.px[t]/h.avg-1)*100:.0f}%, 목표가 도달로 차익 실현"); traded += 1
+        elif s.get("sma200") and ctx.px[t] < s["sma200"] * 0.85:
+            _sell_all(p, t, ctx, f"200일선 −15% 아래({f(ctx.px[t]/s['sma200']*100-100)}%), 가치 함정 판단"); traded += 1
+    if traded or len(p.holdings) >= 8:
+        return
+    cands = []
+    for t in STYLE["value"]:
+        if not _ok(ctx, t) or p.qty(t):
+            continue
+        s = ctx.tech[t]
+        broken = s.get("sma200") and ctx.px[t] < s["sma200"] * 0.90  # stay clear of the value-trap exit zone
+        if (s.get("rsi14") or 50) < 42 and (s.get("off_high252") or 0) < -10 and s.get("sma50") and ctx.px[t] < s["sma50"] \
+                and not broken:
+            cands.append(t)
+    cands.sort(key=lambda t: ctx.tech[t].get("rsi14") or 50)
+    if cands:
+        t = cands[0]; s = ctx.tech[t]
+        _buy_weight(p, t, 0.12, ctx, f"고점 대비 {f(s.get('off_high252'))}%, RSI {f(s.get('rsi14'),0)} 눌림 · {_mood(ctx)}")
+
+
+def contrarian(p, ctx):
+    n = 0
+    for t in list(p.holdings):
+        h = p.holdings[t]
+        if not _ok(ctx, t):
+            continue
+        if ctx.px[t] >= h.avg * 1.15:
+            _sell_all(p, t, ctx, f"반등 +{(ctx.px[t]/h.avg-1)*100:.0f}%, 익절 규칙(+15%)"); n += 1
+        elif p.entry.get(t) and _days(p.entry[t], ctx.date) > 90 and ctx.px[t] < h.avg * 0.9:
+            _sell_all(p, t, ctx, f"90일 보유에도 {(ctx.px[t]/h.avg-1)*100:.0f}%, 반등 실패로 정리"); n += 1
+    fg = ctx.fg or 50
+    size = 0.12 if fg < 25 else 0.08
+    cash_min = 0.2 if fg < 25 else 0.3
+    cands = []
+    for t in STYLE["contrarian"]:
+        if not _ok(ctx, t):
+            continue
+        s = ctx.tech[t]
+        if (s.get("rsi14") or 50) < 30 and (s.get("off_high252") or 0) < -20:
+            cands.append(t)
+    cands.sort(key=lambda t: ctx.tech[t].get("rsi14") or 50)
+    for t in cands:
+        if n >= 3 or p.cash / max(p.value_usd(), 1) - size < cash_min:
+            break
+        if p.weight(t) >= 0.16:
+            continue
+        s = ctx.tech[t]
+        before = len(p.fills)
+        _buy_weight(p, t, p.weight(t) + size, ctx,
+                    f"과매도 RSI {f(s.get('rsi14'),0)}, 고점 대비 {f(s.get('off_high252'))}% · {_mood(ctx)} 분할매수")
+        n += len(p.fills) - before
+
+
+def smallcap(p, ctx):
+    _stop_checks(p, ctx, -15)
+    for t in list(p.holdings):
+        s = ctx.tech.get(t, {})
+        if s.get("sma50") and ctx.px.get(t, 1e9) < s["sma50"] * 0.95:
+            _sell_all(p, t, ctx, f"50일선 −5% 이탈(${f(s['sma50'],2)}), 성장 추세 훼손")
+    if ctx.day % 5:
+        return
+    good = []
+    for t in STYLE["smallcap"]:
+        if not _ok(ctx, t) or p.qty(t):
+            continue
+        s = ctx.tech[t]
+        if s.get("sma50") and s.get("sma20") and ctx.px[t] > s["sma20"] > s["sma50"] and (s.get("ret63") or 0) > 0 \
+                and (s.get("rsi14") or 50) < 75:
+            good.append(t)
+    good.sort(key=lambda t: -(ctx.tech[t].get("ret126") or ctx.tech[t].get("ret63") or 0))
+    for t in good[:max(0, 7 - len(p.holdings))]:
+        s = ctx.tech[t]
+        _buy_weight(p, t, 0.13, ctx, f"50일선 위 성장주, 3개월 {f(s.get('ret63'))}%, RSI {f(s.get('rsi14'),0)}")
+
+
+def claude_proxy(p, ctx):
+    """Backtest stand-in for Claude's discretionary book: regime switching on trend + mood."""
+    if ctx.day % 5:
+        return
+    s = ctx.tech.get("SPY", {})
+    fg = ctx.fg or 50
+    if s.get("sma200") and ctx.px.get("SPY", 0) > s["sma200"]:
+        tgt = {"QQQ": .35, "SPY": .25, "SMH": .15, "GLD": .10, "IEF": .10} if fg < 80 else \
+              {"QQQ": .25, "SPY": .25, "SMH": .05, "GLD": .15, "IEF": .20}
+        why = f"SPY 200일선 위 위험선호 · {_mood(ctx)}"
+    else:
+        tgt = {"SPY": .20, "GLD": .30, "IEF": .40}
+        why = f"SPY 200일선 아래 방어 전환 · {_mood(ctx)}"
+    for t in list(p.holdings):
+        if t not in tgt:
+            _sell_all(p, t, ctx, why + ", 비중 제외")
+    for t, w in sorted(tgt.items(), key=lambda kv: p.weight(kv[0]) - kv[1], reverse=True):
+        if _ok(ctx, t):
+            p.target(t, w, ctx.px[t], why + f", 목표 {w*100:.0f}%", ctx.date, ctx.fx, tol=0.05)
+
+
+def sector(key):
+    cfg = SECTORS[key]
+
+    def run(p, ctx):
+        for t in list(p.holdings):
+            s = ctx.tech.get(t, {})
+            if t != cfg["etf"] and s.get("sma50") and ctx.px.get(t, 1e9) < s["sma50"] * 0.95:
+                _sell_all(p, t, ctx, f"50일선 −5% 이탈, 섹터 내 약세 ({f(s.get('ret20'))}% 20일)")
+        if ctx.day % 5:
+            return
+        good = [t for t in cfg["names"] if _ok(ctx, t) and ctx.tech[t].get("sma50") and ctx.tech[t].get("sma20")
+                and ctx.px[t] > ctx.tech[t]["sma20"] > ctx.tech[t]["sma50"]      # short-term trend confirmed
+                and (ctx.tech[t].get("ret63") or 0) > 0                          # ranking only among real gainers
+                and (ctx.tech[t].get("rsi14") or 50) < 75]
+        good.sort(key=lambda t: -(ctx.tech[t].get("ret63") or 0))
+        pick = good[:5]
+        e = cfg["etf"]
+        if p.qty(e) and _ok(ctx, e) and p.weight(e) > 0.33:
+            p.target(e, 0.30, ctx.px[e], f"{e} 비중 {p.weight(e)*100:.0f}%로 ETF 한도 30% 초과, 축소", ctx.date, ctx.fx, tol=0.0)
+        if len(pick) < 3 and _ok(ctx, e):
+            _buy_weight(p, e, 0.30, ctx, f"강한 종목 {len(pick)}개뿐, 섹터 ETF {e}로 분산")
+        elif p.qty(e) and len(pick) >= 4:
+            _sell_all(p, e, ctx, f"섹터 내 강세 종목 {len(pick)}개로 늘어 ETF→개별주 전환")
+        for t in pick:
+            s = ctx.tech[t]
+            _buy_weight(p, t, 0.17, ctx, f"섹터 내 3개월 {f(s.get('ret63'))}% 상위, 50일선 위, RSI {f(s.get('rsi14'),0)}")
+    return run
+
+
+def spy(p, ctx):
+    if not p.holdings and _ok(ctx, "SPY"):
+        q = p.max_buy_qty(ctx.px["SPY"])
+        if q:
+            p.buy("SPY", q, ctx.px["SPY"], "벤치마크: 첫날 전액 매수 후 보유", ctx.date, ctx.fx)
+
+
+def me(p, ctx):
+    return  # real account: only the user's reported trades
+
+
+def clone_hold(p, ctx):
+    W = p.base_weights
+    for t, w in W.items():
+        if _ok(ctx, t) and abs(p.weight(t) - w) > 0.10:
+            other = [x for x in W if x != t][0]
+            if p.weight(t) > w:  # sell overweight first, then buy the other with proceeds
+                p.target(t, w, ctx.px[t], f"비중 {p.weight(t)*100:.0f}%로 기준 {w*100:.0f}%에서 10%p 넘게 벗어나 리밸런싱", ctx.date, ctx.fx)
+                if _ok(ctx, other):
+                    _buy_weight(p, other, W[other], ctx, "리밸런싱 매도 대금으로 비중 복원")
+            return
+
+
+def clone_swing(p, ctx):
+    W = p.base_weights
+    n = 0
+    for t in W:
+        if not _ok(ctx, t) or n >= 2:
+            continue
+        ref = p.last_fill_px.get(t)
+        if ref is None:
+            continue
+        px = ctx.px[t]
+        if px >= ref * 1.08 and p.qty(t) >= 3:
+            p.sell(t, p.qty(t) // 3, px, f"직전 체결 ${ref:.2f} 대비 +{(px/ref-1)*100:.1f}%, 1/3 차익", ctx.date, ctx.fx); n += 1
+        elif px <= ref * 0.92 and p.cash > 0:
+            v = p.value_usd()
+            budget = min(p.cash, v * W[t] - p.qty(t) * px)
+            q = p.max_buy_qty(px, budget)
+            if q > 0:
+                p.buy(t, q, px, f"직전 체결 ${ref:.2f} 대비 {(px/ref-1)*100:.1f}%, 눌림 재매수", ctx.date, ctx.fx); n += 1
+            else:
+                p.last_fill_px[t] = px  # reset reference so the band follows price
+    # cash cap 50%
+    if p.cash > 0.5 * p.value_usd():
+        t = min(W, key=lambda x: p.weight(x) / W[x])
+        if _ok(ctx, t):
+            _buy_weight(p, t, W[t], ctx, "현금 50% 초과, 규칙상 재투입", cooldown=False)
+
+
+def clone_reset(p, ctx):
+    if ctx.day % 5:
+        return
+    for t in list(p.holdings):
+        s = ctx.tech.get(t, {})
+        if t in p.base_weights and s.get("sma200") and ctx.px.get(t, 1e9) < s["sma200"] \
+                and (s.get("macd_hist") or 0) < 0 and (s.get("ret63") or 0) < 0:
+            _sell_all(p, t, ctx, f"200일선 아래 + MACD 음수 + 3개월 {f(s.get('ret63'))}%, 보유 근거 약화로 손절")
+    pool = STYLE["balanced"] + SECTORS["semis"]["names"]
+    good = [t for t in dict.fromkeys(pool) if _ok(ctx, t) and not p.cooling(t, ctx.date) and ctx.tech[t].get("sma50") and ctx.px[t] > ctx.tech[t]["sma50"]
+            and (ctx.tech[t].get("rsi14") or 50) < 75]
+    good.sort(key=lambda t: -(ctx.tech[t].get("ret63") or 0))
+    if p.cash > 0.05 * p.value_usd():
+        slots = [t for t in good if not p.qty(t)][:3]
+        for i, t in enumerate(slots):
+            s = ctx.tech[t]
+            share = p.cash / (len(slots) - i)
+            q = p.max_buy_qty(ctx.px[t], share)
+            if q:
+                p.buy(t, q, ctx.px[t], f"갈아타기: 3개월 {f(s.get('ret63'))}% 강세, 50일선 위, RSI {f(s.get('rsi14'),0)}", ctx.date, ctx.fx)
+
+
+def _days(a, b):
+    from datetime import date
+    y1, m1, d1 = map(int, a.split("-")); y2, m2, d2 = map(int, b.split("-"))
+    return (date(y2, m2, d2) - date(y1, m1, d1)).days
+
+
+DECIDE = {"balanced": balanced, "aggressive": aggressive, "defensive": defensive, "value": value,
+          "contrarian": contrarian, "smallcap": smallcap, "claude": claude_proxy, "spy": spy, "me": me,
+          "clone_hold": clone_hold, "clone_swing": clone_swing, "clone_reset": clone_reset}
+DECIDE.update({k: sector(k) for k in SECTORS})
+
+
+def init_me_like(p: Portfolio, ctx: Ctx, weights: dict, value_krw: float, loss_mult: float):
+    """Build a copy of a real account: `weights` of value_krw, avg cost = px * loss_mult.
+    The parameters come from the private league database at run time, never from this repo."""
+    from .broker import Holding
+    usd = value_krw / ctx.fx
+    p.cash = usd
+    p.base_weights = dict(weights)
+    for t, w in weights.items():
+        px = ctx.px[t]
+        q = int(math.floor(usd * w / px))
+        p.cash -= q * px
+        p.holdings[t] = Holding(t, q, px * loss_mult, px)
+        p.last_fill_px[t] = px
+        p.entry[t] = ctx.date
+    p.check()
+
+CAPS = {"balanced": .15, "aggressive": .25, "smallcap": .18, "value": .18, "contrarian": .18, "claude": .40}
+CAPS.update({k: .22 for k in SECTORS})
+
+
+def _with_trim(pid, fn):
+    cap = CAPS.get(pid)
+
+    def run(p, ctx):
+        fn(p, ctx)
+        if cap is None or ctx.day % 5:
+            return
+        for t in list(p.holdings):
+            if t in {SECTORS.get(pid, {}).get("etf")} or not _ok(ctx, t):
+                continue
+            w = p.weight(t)
+            if w > cap + 0.05:
+                p.target(t, cap, ctx.px[t], f"상승으로 비중 {w*100:.0f}%, 한도 {cap*100:.0f}% 초과분 차익 실현", ctx.date, ctx.fx, tol=0.0)
+    return run
+
+
+DECIDE = {k: _with_trim(k, v) for k, v in DECIDE.items()}

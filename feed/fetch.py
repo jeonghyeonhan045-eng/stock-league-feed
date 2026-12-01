@@ -1,0 +1,195 @@
+"""Market-data feed for AI 모의투자 리그. Runs inside GitHub Actions (full internet).
+
+Modes
+  python feed/fetch.py loop --minutes 350 --every 60   # live: quotes every minute, push to `data` branch
+  python feed/fetch.py daily                            # daily history (2y) + news, once per run
+
+Outputs (in ./out, pushed to the `data` branch):
+  quotes.json      latest price per ticker incl. pre/post-market, timestamp, session
+  bars5m.json      today's 5-minute closes per ticker (pre/post included)
+  macro.json       USD/KRW, VIX, CNN Fear & Greed (now + history)
+  history.csv.gz   daily closes, wide (date x ticker), ~2 years
+  volume.csv.gz    daily volumes, wide
+  news.json        recent headlines per ticker (Yahoo Finance)
+"""
+from __future__ import annotations
+import argparse, datetime as dt, gzip, json, os, subprocess, sys, time
+from pathlib import Path
+
+import pandas as pd
+import requests
+import yfinance as yf
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from league.universe import all_tickers  # noqa: E402
+
+OUT = Path("out")
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36"}
+TICKERS = all_tickers()
+
+
+def now_iso():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def session_label(ts: dt.datetime) -> str:
+    import zoneinfo
+    t = ts.astimezone(zoneinfo.ZoneInfo("America/New_York"))
+    if t.weekday() >= 5:
+        return "closed"
+    m = t.hour * 60 + t.minute
+    if 4 * 60 <= m < 9 * 60 + 30:
+        return "pre"
+    if 9 * 60 + 30 <= m < 16 * 60:
+        return "regular"
+    if 16 * 60 <= m < 20 * 60:
+        return "post"
+    return "closed"
+
+
+def fetch_quotes():
+    df = yf.download(TICKERS, period="1d", interval="5m", prepost=True, group_by="ticker",
+                     auto_adjust=False, progress=False, threads=True)
+    quotes, bars = {}, {}
+    for t in TICKERS:
+        try:
+            sub = df[t] if isinstance(df.columns, pd.MultiIndex) else df
+            c = sub["Close"].dropna()
+        except KeyError:
+            continue
+        if c.empty:
+            continue
+        ts = c.index[-1].to_pydatetime()
+        quotes[t] = {"px": round(float(c.iloc[-1]), 4), "time": ts.astimezone(dt.timezone.utc).isoformat(),
+                     "session": session_label(ts)}
+        bars[t] = [[i.astimezone(dt.timezone.utc).strftime("%H:%M"), round(float(v), 4)] for i, v in c.items()]
+    return quotes, bars
+
+
+def fetch_fear_greed():
+    try:
+        r = requests.get("https://production.dataviz.cnn.io/index/fearandgreed/graphdata/", headers=UA, timeout=20)
+        j = r.json()
+        hist = [[dt.datetime.utcfromtimestamp(p["x"] / 1000).strftime("%Y-%m-%d"), round(p["y"], 1)]
+                for p in j.get("fear_and_greed_historical", {}).get("data", [])]
+        fg = j.get("fear_and_greed", {})
+        return {"now": round(fg.get("score", float("nan")), 1), "rating": fg.get("rating"),
+                "time": fg.get("timestamp"), "history": hist}
+    except Exception as e:  # keep the feed alive even if CNN changes
+        return {"error": str(e)[:200]}
+
+
+def write(name, obj):
+    OUT.mkdir(exist_ok=True)
+    (OUT / name).write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+
+
+def push(msg, branch="data"):
+    """Commit ./out to an orphan branch (`data` live, `daily` history), replacing its single commit (keeps the repo small)."""
+    if os.environ.get("NO_PUSH"):
+        return
+    cmds = [
+        f"git -C out init -q -b {branch} 2>/dev/null || true",
+        'git -C out config user.name "league-feed"', 'git -C out config user.email "feed@users.noreply.github.com"',
+        f"git -C out remote add origin https://x-access-token:{os.environ['GITHUB_TOKEN']}@github.com/{os.environ['GITHUB_REPOSITORY']}.git 2>/dev/null || true",
+        "git -C out add -A", f'git -C out commit -q --amend -m "{msg}" 2>/dev/null || git -C out commit -q -m "{msg}"',
+        f"git -C out push -q -f origin HEAD:{branch}",
+    ]
+    for c in cmds:
+        subprocess.run(c, shell=True, check=False)
+
+
+def ensure_out(branch="data"):
+    """Start from the current branch contents so files not rewritten this run survive."""
+    if (OUT / ".git").exists() or os.environ.get("NO_PUSH"):
+        OUT.mkdir(exist_ok=True)
+        return
+    url = f"https://x-access-token:{os.environ['GITHUB_TOKEN']}@github.com/{os.environ['GITHUB_REPOSITORY']}.git"
+    r = subprocess.run(f"git clone -q --depth 1 -b {branch} {url} out", shell=True)
+    if r.returncode != 0:
+        OUT.mkdir(exist_ok=True)
+
+
+def macro_update(fg=None):
+    m = {}
+    p = OUT / "macro.json"
+    if p.exists():
+        m = json.loads(p.read_text())
+    try:
+        fx = yf.Ticker("KRW=X").fast_info
+        m["usdkrw"] = round(float(fx["last_price"]), 3)
+        vix = yf.Ticker("^VIX").fast_info
+        m["vix"] = round(float(vix["last_price"]), 2)
+    except Exception as e:
+        m["fx_error"] = str(e)[:200]
+    if fg is not None:
+        m["fear_greed"] = fg
+    m["updated"] = now_iso()
+    write("macro.json", m)
+
+
+def loop(minutes, every):
+    ensure_out()
+    end = time.time() + minutes * 60
+    n = 0
+    while time.time() < end:
+        t0 = time.time()
+        try:
+            q, b = fetch_quotes()
+            write("quotes.json", {"updated": now_iso(), "quotes": q})
+            write("bars5m.json", {"updated": now_iso(), "bars": b})
+            macro_update(fetch_fear_greed() if n % 15 == 0 else None)
+            push(f"quotes {now_iso()}")
+            print(now_iso(), len(q), "quotes", flush=True)
+        except Exception as e:
+            print("loop error:", e, flush=True)
+        n += 1
+        time.sleep(max(5, every - (time.time() - t0)))
+
+
+def daily():
+    ensure_out("daily")
+    df = yf.download(TICKERS, period="2y", interval="1d", group_by="ticker", auto_adjust=True,
+                     progress=False, threads=True)
+    closes = pd.DataFrame({t: df[t]["Close"] for t in TICKERS if t in df.columns.get_level_values(0)})
+    vols = pd.DataFrame({t: df[t]["Volume"] for t in TICKERS if t in df.columns.get_level_values(0)})
+    closes.index = closes.index.strftime("%Y-%m-%d"); vols.index = vols.index.strftime("%Y-%m-%d")
+    OUT.mkdir(exist_ok=True)
+    with gzip.open(OUT / "history.csv.gz", "wt") as fh:
+        closes.round(4).to_csv(fh)
+    with gzip.open(OUT / "volume.csv.gz", "wt") as fh:
+        vols.to_csv(fh)
+    news = {}
+    for t in TICKERS:
+        if t.startswith("^") or "=" in t:
+            continue
+        try:
+            items = yf.Ticker(t).news or []
+        except Exception:
+            items = []
+        rows = []
+        for it in items[:6]:
+            c = it.get("content", it)
+            rows.append({"title": c.get("title"), "publisher": (c.get("provider") or {}).get("displayName") or c.get("publisher"),
+                         "time": c.get("pubDate") or c.get("providerPublishTime"),
+                         "url": (c.get("canonicalUrl") or {}).get("url") or c.get("link")})
+        if rows:
+            news[t] = rows
+    write("news.json", {"updated": now_iso(), "news": news})
+    write("fear_greed.json", fetch_fear_greed())
+    push(f"daily {now_iso()}", "daily")
+    print("daily done", closes.shape, len(news), "news tickers")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=["loop", "daily", "once"])
+    ap.add_argument("--minutes", type=int, default=350)
+    ap.add_argument("--every", type=int, default=60)
+    a = ap.parse_args()
+    if a.mode == "daily":
+        daily()
+    elif a.mode == "once":
+        loop(0.01, 1)
+    else:
+        loop(a.minutes, a.every)

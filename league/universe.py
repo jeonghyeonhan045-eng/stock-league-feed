@@ -17,7 +17,7 @@ STYLE = {
     "defensive": ["SCHD", "VIG", "JNJ", "PG", "KO", "PEP", "IEF", "TLT", "GLD", "XLU"],
     "value": ["BRK-B", "JPM", "CVX", "XOM", "PFE", "VZ", "CMCSA", "BAC", "MO", "KHC", "GM", "C", "INTC", "CVS", "T", "WFC"],
     "contrarian": ["NKE", "PFE", "INTC", "BA", "UNH", "TGT", "EL", "DIS", "PYPL", "SBUX", "CVS", "MRNA", "LULU", "ADBE", "CRM", "MRK"],
-    "smallcap": ["PL", "RKLB", "ASTS", "IONQ", "OKLO", "HIMS", "SOFI", "CELH", "DUOL", "TOST", "ELF", "AFRM", "RDDT", "S", "PATH", "U"],
+    "smallcap": ["PL", "RKLB", "ASTS", "IONQ", "OKLO", "HIMS", "SOFI", "DUOL", "TOST", "ELF", "AFRM", "RDDT", "S", "PATH", "U"],
     "claude": ["SPY", "QQQ", "IEF", "GLD", "XLK", "XLV", "XLF", "XLE", "SMH"],
 }
 

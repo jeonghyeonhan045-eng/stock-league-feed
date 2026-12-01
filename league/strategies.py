@@ -56,15 +56,24 @@ def _buy_weight(p: Portfolio, t, w, ctx, why, cooldown=True):
     have = p.qty(t) * px
     want = w * p.value_usd() - have
     q = p.max_buy_qty(px, want)
-    if q > 0 and q * px > 0.01 * p.value_usd():
+    if q > 0 and q * px > 0.01 * p.value_usd():  # ignore dust orders
         p.buy(t, q, px, why, ctx.date, ctx.fx)
+
+
+def stop_level(base_pct, tech):
+    """Stop distance in % (negative): the mandate's base, widened for volatile names to
+    ~2.5x the daily move so a normal day's noise cannot trigger it (3x ETFs, small caps)."""
+    vol = (tech or {}).get("vol20")
+    daily = vol / 16 if vol else 0
+    return -max(abs(base_pct), min(2.5 * daily, 25))
 
 
 def _stop_checks(p, ctx, stop_pct, label="손절"):
     for t in list(p.holdings):
         h = p.holdings[t]
-        if _ok(ctx, t) and ctx.px[t] <= h.avg * (1 + stop_pct / 100):
-            _sell_all(p, t, ctx, f"{label} {stop_pct:.0f}% 도달: 평단 ${h.avg:.2f} → ${ctx.px[t]:.2f}")
+        lvl = stop_level(stop_pct, ctx.tech.get(t))
+        if _ok(ctx, t) and ctx.px[t] <= h.avg * (1 + lvl / 100):
+            _sell_all(p, t, ctx, f"{label} {lvl:.0f}% 도달(변동성 반영): 평단 ${h.avg:.2f} → ${ctx.px[t]:.2f}")
 
 
 # ---------------------------------------------------------------- style
@@ -104,7 +113,8 @@ def aggressive(p, ctx):
             continue
         s = ctx.tech[t]
         if s.get("sma50") and s.get("sma20") and ctx.px[t] > s["sma20"] * 1.01 and s["sma20"] > s["sma50"] \
-                and (s.get("rsi14") or 50) < 78 and (s.get("macd_hist") or 0) > 0:
+                and 45 < (s.get("rsi14") or 50) < 70 and (s.get("macd_hist") or 0) > 0 \
+                and (s.get("bb_upper") is None or ctx.px[t] < s["bb_upper"]):      # not above the upper band
             cands.append(t)
     if (ctx.fg or 50) < 25:
         cands = [t for t in cands if t not in lev]  # no leverage in panic
@@ -115,7 +125,7 @@ def aggressive(p, ctx):
         if t in lev and lev_w >= 0.3:
             continue
         s = ctx.tech[t]
-        _buy_weight(p, t, 0.19, ctx, f"정배열(가>20일>50일), 3개월 {f(s.get('ret63'))}%, MACD+ , RSI {f(s.get('rsi14'),0)}")
+        _buy_weight(p, t, 0.19, ctx, f"정배열(가>20일>50일), 3개월 {f(s.get('ret63'))}%, MACD+, RSI {f(s.get('rsi14'),0)}(과열 전), 볼린저 상단 아래")
         if t in lev:
             lev_w += 0.19
 
@@ -302,8 +312,8 @@ def clone_swing(p, ctx):
         if ref is None:
             continue
         px = ctx.px[t]
-        if px >= ref * 1.08 and p.qty(t) >= 3:
-            p.sell(t, p.qty(t) // 3, px, f"직전 체결 ${ref:.2f} 대비 +{(px/ref-1)*100:.1f}%, 1/3 차익", ctx.date, ctx.fx); n += 1
+        if px >= ref * 1.08 and p.qty(t) > 0:
+            p.sell(t, p.qty(t) / 3, px, f"직전 체결 ${ref:.2f} 대비 +{(px/ref-1)*100:.1f}%, 1/3 차익", ctx.date, ctx.fx); n += 1
         elif px <= ref * 0.92 and p.cash > 0:
             v = p.value_usd()
             budget = min(p.cash, v * W[t] - p.qty(t) * px)
@@ -324,6 +334,14 @@ def clone_reset(p, ctx):
         return
     for t in list(p.holdings):
         s = ctx.tech.get(t, {})
+        h = p.holdings[t]
+        if t not in p.base_weights and _ok(ctx, t) and ctx.px[t] <= h.avg * (1 + stop_level(-12, s) / 100):
+            _sell_all(p, t, ctx, f"갈아탄 종목 손절선 도달: 평단 ${h.avg:.2f} → ${ctx.px[t]:.2f}")
+            continue
+        if t in p.base_weights and s.get("sma50") and _ok(ctx, t) and ctx.px[t] < s["sma50"] * 0.9 \
+                and (s.get("ret20") or 0) < -20:
+            _sell_all(p, t, ctx, f"50일선 −10% 아래, 20일 {f(s.get('ret20'))}% 급락: 보유 근거 붕괴로 손절")
+            continue
         if t in p.base_weights and s.get("sma200") and ctx.px.get(t, 1e9) < s["sma200"] \
                 and (s.get("macd_hist") or 0) < 0 and (s.get("ret63") or 0) < 0:
             _sell_all(p, t, ctx, f"200일선 아래 + MACD 음수 + 3개월 {f(s.get('ret63'))}%, 보유 근거 약화로 손절")
@@ -332,7 +350,7 @@ def clone_reset(p, ctx):
             and (ctx.tech[t].get("rsi14") or 50) < 75]
     good.sort(key=lambda t: -(ctx.tech[t].get("ret63") or 0))
     if p.cash > 0.05 * p.value_usd():
-        slots = [t for t in good if not p.qty(t)][:3]
+        slots = [t for t in good if not p.qty(t)][:max(0, min(3, 6 - len(p.holdings)))]
         for i, t in enumerate(slots):
             s = ctx.tech[t]
             share = p.cash / (len(slots) - i)

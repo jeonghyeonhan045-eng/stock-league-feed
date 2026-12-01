@@ -133,7 +133,7 @@ def audit(ports, snaps, log) -> list[dict]:
         for f in fills:
             qty[f["t"]] = qty.get(f["t"], 0) + (f["qty"] if f["side"] == "BUY" else -f["qty"])
         for t, q in qty.items():
-            if q < 0 and pid not in ACCOUNT_IDS:
+            if q < -1e-6 and pid not in ACCOUNT_IDS:
                 probs.append({"pid": pid, "kind": "replay", "msg": f"{t} 순매수 수량 음수 {q}"})
         if pid not in ACCOUNT_IDS:
             start_cash = SEED_KRW / snaps["fx"].iloc[0]

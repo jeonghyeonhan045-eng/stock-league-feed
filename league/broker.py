@@ -4,17 +4,22 @@ import math
 from dataclasses import dataclass, field
 
 FEE_RATE = 0.001
+LOT = 1e-4  # fractional shares (Korean brokers offer US 소수점 매매), 4 decimals
+
+
+def floor_lot(x: float) -> float:
+    return math.floor(x / LOT + 1e-6) * LOT if x > 0 else 0.0
 
 
 @dataclass
 class Holding:
     t: str
-    qty: int
+    qty: float
     avg: float
     px: float
 
     def to_dict(self):
-        return {"t": self.t, "qty": int(self.qty), "avg": round(self.avg, 4), "px": round(self.px, 4)}
+        return {"t": self.t, "qty": round(self.qty, 4), "avg": round(self.avg, 4), "px": round(self.px, 4)}
 
 
 @dataclass
@@ -22,7 +27,7 @@ class Fill:
     pid: str
     side: str
     t: str
-    qty: int
+    qty: float
     px: float
     fee: float
     reason: str
@@ -30,7 +35,7 @@ class Fill:
     fx: float = 0.0
 
     def to_dict(self):
-        return {"pid": self.pid, "side": self.side, "t": self.t, "qty": int(self.qty), "px": round(self.px, 4),
+        return {"pid": self.pid, "side": self.side, "t": self.t, "qty": round(self.qty, 4), "px": round(self.px, 4),
                 "feeUsd": round(self.fee, 4), "reason": self.reason, "ts": self.ts, "fx": round(self.fx, 4)}
 
 
@@ -55,8 +60,8 @@ class Portfolio:
     def from_doc(cls, pid: str, doc: dict):
         p = cls(pid=pid, seed_krw=float(doc.get("seedKrw") or 10_000_000), cash=float(doc.get("cashUsd") or 0))
         for h in doc.get("holdings") or []:
-            if int(h["qty"]) > 0:
-                p.holdings[h["t"]] = Holding(h["t"], int(h["qty"]), float(h["avg"]), float(h.get("px") or h["avg"]))
+            if float(h["qty"]) > 0:
+                p.holdings[h["t"]] = Holding(h["t"], float(h["qty"]), float(h["avg"]), float(h.get("px") or h["avg"]))
         p.last_fill_px = dict(doc.get("lastFillPx") or {})
         p.entry = dict(doc.get("entry") or {})
         p.sold_on = dict(doc.get("soldOn") or {})
@@ -64,7 +69,7 @@ class Portfolio:
         return p
 
     # ---------- queries ----------
-    def qty(self, t: str) -> int:
+    def qty(self, t: str) -> float:
         h = self.holdings.get(t)
         return h.qty if h else 0
 
@@ -89,8 +94,8 @@ class Portfolio:
         return (h.qty * h.px / v) if (h and v > 0) else 0.0
 
     # ---------- trading ----------
-    def buy(self, t: str, qty: int, px: float, reason: str, ts: str = "", fx: float = 0.0) -> Fill | None:
-        qty = int(qty)
+    def buy(self, t: str, qty: float, px: float, reason: str, ts: str = "", fx: float = 0.0) -> Fill | None:
+        qty = floor_lot(qty)
         if qty <= 0:
             return None
         if not (px > 0 and math.isfinite(px)):
@@ -115,12 +120,12 @@ class Portfolio:
         self.fills.append(f)
         return f
 
-    def sell(self, t: str, qty: int, px: float, reason: str, ts: str = "", fx: float = 0.0) -> Fill | None:
-        qty = int(qty)
+    def sell(self, t: str, qty: float, px: float, reason: str, ts: str = "", fx: float = 0.0) -> Fill | None:
+        qty = round(min(floor_lot(qty), self.qty(t)) if qty < self.qty(t) - 1e-9 else self.qty(t), 4)
         if qty <= 0:
             return None
         h = self.holdings.get(t)
-        if not h or h.qty < qty:
+        if not h or h.qty < qty - 1e-9:
             raise TradeError(f"{self.pid}: sell {qty} {t} but hold {h.qty if h else 0}")
         if not (px > 0 and math.isfinite(px)):
             raise TradeError(f"{self.pid}: bad price {px} for {t}")
@@ -129,9 +134,9 @@ class Portfolio:
         gross = qty * px
         fee = gross * FEE_RATE
         self.cash += gross - fee
-        h.qty -= qty
+        h.qty = round(h.qty - qty, 4)
         h.px = px
-        if h.qty == 0:
+        if h.qty <= 1e-6:
             del self.holdings[t]
             self.entry.pop(t, None)
         self.last_fill_px[t] = px
@@ -149,14 +154,14 @@ class Portfolio:
         y1, m1, d1 = map(int, s.split("-")); y2, m2, d2 = map(int, today[:10].split("-"))
         return (date(y2, m2, d2) - date(y1, m1, d1)).days < days
 
-    def max_buy_qty(self, px: float, budget_usd: float | None = None) -> int:
-        """Whole shares affordable within budget (default: all cash), fee included."""
+    def max_buy_qty(self, px: float, budget_usd: float | None = None) -> float:
+        """Shares (4-decimal lots) affordable within budget (default: all cash), fee included."""
         if not (px > 0):
             return 0
         budget = self.cash if budget_usd is None else min(budget_usd, self.cash)
         if budget <= 0:
             return 0
-        return int(math.floor(budget / (px * (1 + FEE_RATE)) + 1e-9))
+        return floor_lot(budget / (px * (1 + FEE_RATE)) - 2 * LOT)
 
     def target(self, t: str, weight: float, px: float, reason: str, ts="", fx=0.0, tol=0.02) -> Fill | None:
         """Move position in t toward weight of total value. Skips if within tol."""
@@ -166,8 +171,8 @@ class Portfolio:
         cur = self.qty(t) * px / v
         if abs(cur - weight) < tol:
             return None
-        want = int(math.floor(weight * v / px))
-        diff = want - self.qty(t)
+        want = floor_lot(weight * v / px)
+        diff = round(want - self.qty(t), 4)
         if diff > 0:
             diff = min(diff, self.max_buy_qty(px))
             return self.buy(t, diff, px, reason, ts, fx)

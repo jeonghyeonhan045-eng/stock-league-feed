@@ -11,9 +11,19 @@ import pandas as pd
 from .broker import Portfolio, TradeError, FEE_RATE
 from .indicators import snapshot, proxy_fear_greed
 from .strategies import Ctx, DECIDE, init_me_like
-from .universe import ROSTER, SECTORS, STYLE, all_tickers
+from .universe import ROSTER, SECTORS, STYLE, DISCRETIONARY, all_tickers
 
 SEED_KRW = 10_000_000
+MONTHLY_KRW = 1_300_000
+DEPOSIT_DAY = 25
+
+
+def deposit_due(d: str, prev: str | None) -> bool:
+    """True on the first trading day on/after the 25th of a month (25th may be a weekend/holiday)."""
+    day = int(d[8:10])
+    if day < DEPOSIT_DAY:
+        return False
+    return prev is None or prev[:7] != d[:7] or int(prev[8:10]) < DEPOSIT_DAY
 
 
 def load_history(src: str) -> pd.DataFrame:
@@ -63,7 +73,7 @@ def run(df: pd.DataFrame, start: str | None, end: str | None, fg_hist: dict | No
     i0 = max(i0 if i0 is not None else 0, 210 if start is None else 0)
     i1 = max(i for i, d in enumerate(dates) if end is None or d <= end)
     fg_proxy = proxy_fear_greed(df["SPY"], df.get("^VIX"))
-    roster = [r for r in ROSTER if me_cfg or r not in ACCOUNT_IDS]
+    roster = [r for r in ROSTER if (me_cfg or r not in ACCOUNT_IDS) and r not in DISCRETIONARY]
     ports = {pid: Portfolio(pid, float(me_cfg["seedKrw"]) if pid in ACCOUNT_IDS else SEED_KRW) for pid in roster}
     errors, snaps, log = [], [], []
     for k, i in enumerate(range(i0, i1 + 1)):
@@ -89,6 +99,9 @@ def run(df: pd.DataFrame, start: str | None, end: str | None, fg_hist: dict | No
                     init_me_like(p, ctx, me_cfg["weights"], me_cfg["valueKrw"], me_cfg["lossMult"])
                 else:
                     p.cash = SEED_KRW / fx
+        if k > 0 and deposit_due(d, dates[i - 1]):
+            for pid in roster:
+                ports[pid].deposit(MONTHLY_KRW, fx, d)
         for pid in roster:
             p = ports[pid]
             nf = len(p.fills)
@@ -136,12 +149,13 @@ def audit(ports, snaps, log) -> list[dict]:
             if q < -1e-6 and pid not in ACCOUNT_IDS:
                 probs.append({"pid": pid, "kind": "replay", "msg": f"{t} 순매수 수량 음수 {q}"})
         if pid not in ACCOUNT_IDS:
-            start_cash = SEED_KRW / snaps["fx"].iloc[0]
+            start_cash = SEED_KRW / snaps["fx"].iloc[0] + sum(x["usd"] for x in p.deposits)
             if abs(start_cash + net - p.cash) > 0.05:
                 probs.append({"pid": pid, "kind": "replay", "msg": f"현금 재계산 불일치 {start_cash + net:.2f} vs {p.cash:.2f}"})
         n_trades = len(fills)
         limit = {"value": 0.2, "defensive": 0.15, "balanced": 0.4, "clone_hold": 0.1, "spy": 0.01}.get(pid, 0.8)
-        if n_trades > limit * len(snaps) + 3:
+        dep_allow = len(p.deposits) * max(2, len(p.holdings))  # each deposit is spread over the book
+        if n_trades > limit * len(snaps) + 3 + dep_allow:
             probs.append({"pid": pid, "kind": "churn", "msg": f"거래 {n_trades}회 / {len(snaps)}일, 성향 대비 과매매"})
         from datetime import date as _d
         last_buy, last_px, rt = {}, {}, 0
@@ -162,6 +176,8 @@ def audit(ports, snaps, log) -> list[dict]:
                 probs.append({"pid": pid, "kind": "concentration", "msg": f"{t} 비중 {w*100:.0f}% (한도 {cap*100:.0f}%)"})
     v = snaps.drop(columns=["fx", "fg"])
     jumps = v.pct_change().abs()
+    dep_days = {x["ts"] for p in ports.values() for x in p.deposits}
+    jumps = jumps.drop(index=[d for d in dep_days if d in jumps.index])
     for pid in v.columns:
         big = jumps[pid][jumps[pid] > 0.35]
         for d, x in big.items():
@@ -176,7 +192,8 @@ def summary(ports, snaps, log):
         s = snaps[pid]
         dd = (s / s.cummax() - 1).min() * 100
         rows.append({"pid": pid, "ret%": round(p.ret_pct(fx), 2), "start%": round((s.iloc[0] / p.seed_krw - 1) * 100, 2),
-                     "period%": round((s.iloc[-1] / s.iloc[0] - 1) * 100, 2), "maxDD%": round(dd, 2),
+                     "period%": round((s.iloc[-1] / (s.iloc[0] + p.contrib_krw) - 1) * 100, 2),
+                     "depositsKrw": round(p.contrib_krw), "maxDD%": round(dd, 2),
                      "trades": sum(1 for f in log if f["pid"] == pid), "holdings": len(p.holdings),
                      "cash%": round(p.cash / max(p.value_usd(), 1) * 100, 1)})
     return pd.DataFrame(rows).set_index("pid").sort_values("period%", ascending=False)

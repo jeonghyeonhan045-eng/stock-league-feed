@@ -34,5 +34,6 @@ def all_tickers() -> list[str]:
     return sorted(s)
 
 
-ROSTER = (["balanced", "aggressive", "defensive", "value", "contrarian", "smallcap", "claude"]
+DISCRETIONARY = ["pure_a", "pure_b"]  # live-only, skipped in rule backtests
+ROSTER = (DISCRETIONARY + ["balanced", "aggressive", "defensive", "value", "contrarian", "smallcap", "claude"]
           + list(SECTORS) + ["spy", "me", "clone_hold", "clone_swing", "clone_reset"])

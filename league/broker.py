@@ -33,10 +33,13 @@ class Fill:
     reason: str
     ts: str = ""
     fx: float = 0.0
+    meta: dict = field(default_factory=dict)  # why / whyNow / evidence (indicators, mood, news, session)
 
     def to_dict(self):
-        return {"pid": self.pid, "side": self.side, "t": self.t, "qty": round(self.qty, 4), "px": round(self.px, 4),
-                "feeUsd": round(self.fee, 4), "reason": self.reason, "ts": self.ts, "fx": round(self.fx, 4)}
+        d = {"pid": self.pid, "side": self.side, "t": self.t, "qty": round(self.qty, 4), "px": round(self.px, 4),
+             "feeUsd": round(self.fee, 4), "reason": self.reason, "ts": self.ts, "fx": round(self.fx, 4)}
+        d.update(self.meta)
+        return d
 
 
 class TradeError(ValueError):
@@ -54,6 +57,8 @@ class Portfolio:
     entry: dict = field(default_factory=dict)  # ticker -> date string of first buy of the current position
     sold_on: dict = field(default_factory=dict)  # ticker -> date of last sell (re-entry cooldown)
     base_weights: dict = field(default_factory=dict)  # reference mix for account-copy investors
+    contrib_krw: float = 0.0  # monthly deposits added on top of the seed (KRW)
+    deposits: list = field(default_factory=list)  # [{"ts", "krw", "fx", "usd"}]
 
     # ---------- construction ----------
     @classmethod
@@ -66,6 +71,8 @@ class Portfolio:
         p.entry = dict(doc.get("entry") or {})
         p.sold_on = dict(doc.get("soldOn") or {})
         p.base_weights = dict(doc.get("baseWeights") or {})
+        p.contrib_krw = float(doc.get("contribKrw") or 0)
+        p.deposits = list(doc.get("deposits") or [])
         return p
 
     # ---------- queries ----------
@@ -85,8 +92,26 @@ class Portfolio:
     def value_krw(self, fx: float) -> float:
         return self.value_usd() * fx
 
+    def invested_krw(self) -> float:
+        """Seed plus every monthly deposit, in KRW at the time each was made."""
+        return self.seed_krw + self.contrib_krw
+
     def ret_pct(self, fx: float) -> float:
-        return (self.value_krw(fx) / self.seed_krw - 1) * 100
+        return (self.value_krw(fx) / self.invested_krw() - 1) * 100
+
+    def deposit(self, krw: float, fx: float, ts: str):
+        """Monthly cash injection: KRW converted at the live rate, idempotent per month."""
+        month = ts[:7]
+        if any(d["ts"][:7] == month for d in self.deposits):
+            return None
+        if not (fx > 0):
+            raise TradeError(f"{self.pid}: bad fx {fx}")
+        usd = krw / fx
+        self.cash += usd
+        self.contrib_krw += krw
+        d = {"ts": ts, "krw": krw, "fx": round(fx, 4), "usd": round(usd, 4)}
+        self.deposits.append(d)
+        return d
 
     def weight(self, t: str) -> float:
         v = self.value_usd()
@@ -94,7 +119,7 @@ class Portfolio:
         return (h.qty * h.px / v) if (h and v > 0) else 0.0
 
     # ---------- trading ----------
-    def buy(self, t: str, qty: float, px: float, reason: str, ts: str = "", fx: float = 0.0) -> Fill | None:
+    def buy(self, t: str, qty: float, px: float, reason: str, ts: str = "", fx: float = 0.0, meta: dict | None = None) -> Fill | None:
         qty = floor_lot(qty)
         if qty <= 0:
             return None
@@ -116,11 +141,11 @@ class Portfolio:
             self.holdings[t] = Holding(t, qty, px, px)
             self.entry[t] = ts[:10]
         self.last_fill_px[t] = px
-        f = Fill(self.pid, "BUY", t, qty, px, fee, reason, ts, fx)
+        f = Fill(self.pid, "BUY", t, qty, px, fee, reason, ts, fx, dict(meta or self.next_meta(t)))
         self.fills.append(f)
         return f
 
-    def sell(self, t: str, qty: float, px: float, reason: str, ts: str = "", fx: float = 0.0) -> Fill | None:
+    def sell(self, t: str, qty: float, px: float, reason: str, ts: str = "", fx: float = 0.0, meta: dict | None = None) -> Fill | None:
         qty = round(min(floor_lot(qty), self.qty(t)) if qty < self.qty(t) - 1e-9 else self.qty(t), 4)
         if qty <= 0:
             return None
@@ -141,9 +166,15 @@ class Portfolio:
             self.entry.pop(t, None)
         self.last_fill_px[t] = px
         self.sold_on[t] = ts[:10]
-        f = Fill(self.pid, "SELL", t, qty, px, fee, reason, ts, fx)
+        f = Fill(self.pid, "SELL", t, qty, px, fee, reason, ts, fx, dict(meta or self.next_meta(t)))
         self.fills.append(f)
         return f
+
+    # evidence hook: strategies set self.evidence_fn(t) -> dict before trading
+    evidence_fn = None
+
+    def next_meta(self, t: str) -> dict:
+        return self.evidence_fn(t) if self.evidence_fn else {}
 
     def cooling(self, t: str, today: str, days: int = 7) -> bool:
         """True if t was sold within `days` calendar days (no quick re-entry)."""
@@ -192,4 +223,6 @@ class Portfolio:
                 "holdings": [h.to_dict() for h in sorted(self.holdings.values(), key=lambda x: -x.qty * x.px)],
                 "valueUsd": round(self.value_usd(), 2), "valueKrw": round(self.value_krw(fx)),
                 "retPct": round(self.ret_pct(fx), 3), "lastFillPx": {k: round(v, 4) for k, v in self.last_fill_px.items()},
-                "entry": dict(self.entry), "soldOn": dict(self.sold_on), "baseWeights": dict(self.base_weights)}
+                "entry": dict(self.entry), "soldOn": dict(self.sold_on), "baseWeights": dict(self.base_weights),
+                "contribKrw": round(self.contrib_krw), "investedKrw": round(self.invested_krw()),
+                "deposits": self.deposits[-36:]}

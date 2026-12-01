@@ -24,6 +24,9 @@ class Ctx:
     tech: dict           # ticker -> indicator snapshot
     fg: float | None     # fear & greed 0-100
     fx: float
+    vix: float | None = None
+    session: str | None = None
+    news: dict | None = None  # ticker -> [{title, publisher, time, url}]
 
 
 def f(x, d=1):
@@ -113,7 +116,7 @@ def aggressive(p, ctx):
             continue
         s = ctx.tech[t]
         if s.get("sma50") and s.get("sma20") and ctx.px[t] > s["sma20"] * 1.01 and s["sma20"] > s["sma50"] \
-                and 45 < (s.get("rsi14") or 50) < 70 and (s.get("macd_hist") or 0) > 0 \
+                and 45 < (s.get("rsi14") or 50) < 70 and (s.get("macd_hist") or 0) > 0 and (s.get("ret63") or 0) > 0 \
                 and (s.get("bb_upper") is None or ctx.px[t] < s["bb_upper"]):      # not above the upper band
             cands.append(t)
     if (ctx.fg or 50) < 25:
@@ -140,9 +143,9 @@ def defensive(p, ctx):
         cur = p.weight(t)
         if p.qty(t) == 0 and ctx.day == 0 and False:
             pass
-        if abs(cur - w) > 0.05 or (p.qty(t) == 0 and p.cash > 0.05 * p.value_usd()):
+        if abs(cur - w) > 0.05 or (p.cash > 0.05 * p.value_usd() and cur < w - 0.005):
             s = ctx.tech[t]
-            why = (f"목표 {w*100:.0f}% 대비 {cur*100:.0f}%, 리밸런싱" if p.qty(t) else
+            why = (f"목표 {w*100:.0f}% 대비 {cur*100:.0f}%, 리밸런싱(적립금 포함)" if p.qty(t) else
                    f"방어 자산 편입(목표 {w*100:.0f}%), 추세 {s.get('trend')} · {_mood(ctx)}")
             p.target(t, w, ctx.px[t], why, ctx.date, ctx.fx, tol=0.02)
 
@@ -202,7 +205,7 @@ def contrarian(p, ctx):
             continue
         s = ctx.tech[t]
         before = len(p.fills)
-        _buy_weight(p, t, p.weight(t) + size, ctx,
+        _buy_weight(p, t, min(p.weight(t) + size, 0.17), ctx,
                     f"과매도 RSI {f(s.get('rsi14'),0)}, 고점 대비 {f(s.get('off_high252'))}% · {_mood(ctx)} 분할매수")
         n += len(p.fills) - before
 
@@ -250,6 +253,11 @@ def claude_proxy(p, ctx):
             p.target(t, w, ctx.px[t], why + f", 목표 {w*100:.0f}%", ctx.date, ctx.fx, tol=0.05)
 
 
+def discretionary(p, ctx):
+    """Pure-judgment investors (no mandate). No rule signals: Claude decides live from the evidence."""
+    return
+
+
 def sector(key):
     cfg = SECTORS[key]
 
@@ -280,10 +288,12 @@ def sector(key):
 
 
 def spy(p, ctx):
-    if not p.holdings and _ok(ctx, "SPY"):
+    """Buy-and-hold SPY; every deposit is invested the day it arrives (적립식)."""
+    if _ok(ctx, "SPY") and p.cash > 0.01 * p.value_usd():
         q = p.max_buy_qty(ctx.px["SPY"])
         if q:
-            p.buy("SPY", q, ctx.px["SPY"], "벤치마크: 첫날 전액 매수 후 보유", ctx.date, ctx.fx)
+            why = "벤치마크: 첫날 전액 매수 후 보유" if not p.holdings else "벤치마크: 월 적립금 전액 SPY 매수"
+            p.buy("SPY", q, ctx.px["SPY"], why, ctx.date, ctx.fx)
 
 
 def me(p, ctx):
@@ -292,6 +302,10 @@ def me(p, ctx):
 
 def clone_hold(p, ctx):
     W = p.base_weights
+    if p.cash > 0.05 * p.value_usd():  # deposits go straight into the same two names
+        for t, w in W.items():
+            _buy_weight(p, t, w, ctx, f"월 적립금 투입: 기준 비중 {w*100:.0f}%까지 매수", cooldown=False)
+        return
     for t, w in W.items():
         if _ok(ctx, t) and abs(p.weight(t) - w) > 0.10:
             other = [x for x in W if x != t][0]
@@ -365,7 +379,7 @@ def _days(a, b):
     return (date(y2, m2, d2) - date(y1, m1, d1)).days
 
 
-DECIDE = {"balanced": balanced, "aggressive": aggressive, "defensive": defensive, "value": value,
+DECIDE = {"pure_a": discretionary, "pure_b": discretionary, "balanced": balanced, "aggressive": aggressive, "defensive": defensive, "value": value,
           "contrarian": contrarian, "smallcap": smallcap, "claude": claude_proxy, "spy": spy, "me": me,
           "clone_hold": clone_hold, "clone_swing": clone_swing, "clone_reset": clone_reset}
 DECIDE.update({k: sector(k) for k in SECTORS})
@@ -395,6 +409,8 @@ def _with_trim(pid, fn):
     cap = CAPS.get(pid)
 
     def run(p, ctx):
+        from .explain import evidence
+        p.evidence_fn = lambda t: evidence(ctx, t, ctx.news)
         fn(p, ctx)
         if cap is None or ctx.day % 5:
             return
@@ -403,7 +419,11 @@ def _with_trim(pid, fn):
                 continue
             w = p.weight(t)
             if w > cap + 0.05:
-                p.target(t, cap, ctx.px[t], f"상승으로 비중 {w*100:.0f}%, 한도 {cap*100:.0f}% 초과분 차익 실현", ctx.date, ctx.fx, tol=0.0)
+                h = p.holdings[t]
+                gain = (ctx.px[t] / h.avg - 1) * 100
+                why = (f"평단 대비 +{gain:.0f}% 상승해 비중 {w*100:.0f}%, 한도 {cap*100:.0f}% 초과분 차익 실현" if gain > 0
+                       else f"비중 {w*100:.0f}%로 한도 {cap*100:.0f}% 초과, 초과분 축소")
+                p.target(t, cap, ctx.px[t], why, ctx.date, ctx.fx, tol=0.0)
     return run
 
 

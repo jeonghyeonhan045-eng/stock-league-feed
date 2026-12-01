@@ -63,18 +63,23 @@ def _buy_weight(p: Portfolio, t, w, ctx, why, cooldown=True):
         p.buy(t, q, px, why, ctx.date, ctx.fx)
 
 
-def stop_level(base_pct, tech):
+def _k(p):
+    from .adapt import knobs
+    return knobs(p)
+
+
+def stop_level(base_pct, tech, mult=1.0):
     """Stop distance in % (negative): the mandate's base, widened for volatile names to
     ~2.5x the daily move so a normal day's noise cannot trigger it (3x ETFs, small caps)."""
     vol = (tech or {}).get("vol20")
     daily = vol / 16 if vol else 0
-    return -max(abs(base_pct), min(2.5 * daily, 25))
+    return -max(abs(base_pct), min(2.5 * daily, 25)) * mult
 
 
 def _stop_checks(p, ctx, stop_pct, label="손절"):
     for t in list(p.holdings):
         h = p.holdings[t]
-        lvl = stop_level(stop_pct, ctx.tech.get(t))
+        lvl = stop_level(stop_pct, ctx.tech.get(t), _k(p)["stop_mult"])
         if _ok(ctx, t) and ctx.px[t] <= h.avg * (1 + lvl / 100):
             _sell_all(p, t, ctx, f"{label} {lvl:.0f}% 도달(변동성 반영): 평단 ${h.avg:.2f} → ${ctx.px[t]:.2f}")
 
@@ -90,7 +95,7 @@ def balanced(p, ctx):
         return
     cash_floor = 0.15 if (ctx.fg or 50) > 80 else 0.05
     good = [t for t in uni if ctx.tech[t].get("sma200") and ctx.px[t] > ctx.tech[t]["sma200"] * 1.03
-            and (ctx.tech[t].get("macd_hist") or 0) > 0 and (ctx.tech[t].get("rsi14") or 50) < 75]
+            and (ctx.tech[t].get("macd_hist") or 0) > 0 and (ctx.tech[t].get("rsi14") or 50) < 75 + _k(p)["rsi_shift"]]
     good.sort(key=lambda t: -(ctx.tech[t].get("ret126") or 0))
     pick = good[:10]
     w = (1 - cash_floor) / 10
@@ -116,7 +121,7 @@ def aggressive(p, ctx):
             continue
         s = ctx.tech[t]
         if s.get("sma50") and s.get("sma20") and ctx.px[t] > s["sma20"] * 1.01 and s["sma20"] > s["sma50"] \
-                and 45 < (s.get("rsi14") or 50) < 70 and (s.get("macd_hist") or 0) > 0 and (s.get("ret63") or 0) > 0 \
+                and 45 < (s.get("rsi14") or 50) < 70 + _k(p)["rsi_shift"] and (s.get("macd_hist") or 0) > 0 and (s.get("ret63") or 0) > 0 \
                 and (s.get("bb_upper") is None or ctx.px[t] < s["bb_upper"]):      # not above the upper band
             cands.append(t)
     if (ctx.fg or 50) < 25:
@@ -168,7 +173,7 @@ def value(p, ctx):
             continue
         s = ctx.tech[t]
         broken = s.get("sma200") and ctx.px[t] < s["sma200"] * 0.90  # stay clear of the value-trap exit zone
-        if (s.get("rsi14") or 50) < 42 and (s.get("off_high252") or 0) < -10 and s.get("sma50") and ctx.px[t] < s["sma50"] \
+        if (s.get("rsi14") or 50) < 42 + _k(p)["rsi_shift"] and (s.get("off_high252") or 0) < -10 and s.get("sma50") and ctx.px[t] < s["sma50"] \
                 and not broken:
             cands.append(t)
     cands.sort(key=lambda t: ctx.tech[t].get("rsi14") or 50)
@@ -195,7 +200,7 @@ def contrarian(p, ctx):
         if not _ok(ctx, t):
             continue
         s = ctx.tech[t]
-        if (s.get("rsi14") or 50) < 30 and (s.get("off_high252") or 0) < -20:
+        if (s.get("rsi14") or 50) < 30 + _k(p)["rsi_shift"] and (s.get("off_high252") or 0) < -20:
             cands.append(t)
     cands.sort(key=lambda t: ctx.tech[t].get("rsi14") or 50)
     for t in cands:
@@ -224,7 +229,7 @@ def smallcap(p, ctx):
             continue
         s = ctx.tech[t]
         if s.get("sma50") and s.get("sma20") and ctx.px[t] > s["sma20"] > s["sma50"] and (s.get("ret63") or 0) > 0 \
-                and (s.get("rsi14") or 50) < 75:
+                and (s.get("rsi14") or 50) < 75 + _k(p)["rsi_shift"]:
             good.append(t)
     good.sort(key=lambda t: -(ctx.tech[t].get("ret126") or ctx.tech[t].get("ret63") or 0))
     for t in good[:max(0, 7 - len(p.holdings))]:
@@ -271,7 +276,7 @@ def sector(key):
         good = [t for t in cfg["names"] if _ok(ctx, t) and ctx.tech[t].get("sma50") and ctx.tech[t].get("sma20")
                 and ctx.px[t] > ctx.tech[t]["sma20"] > ctx.tech[t]["sma50"]      # short-term trend confirmed
                 and (ctx.tech[t].get("ret63") or 0) > 0                          # ranking only among real gainers
-                and (ctx.tech[t].get("rsi14") or 50) < 75]
+                and (ctx.tech[t].get("rsi14") or 50) < 75 + _k(p)["rsi_shift"]]
         good.sort(key=lambda t: -(ctx.tech[t].get("ret63") or 0))
         pick = good[:5]
         e = cfg["etf"]
@@ -349,7 +354,7 @@ def clone_reset(p, ctx):
     for t in list(p.holdings):
         s = ctx.tech.get(t, {})
         h = p.holdings[t]
-        if t not in p.base_weights and _ok(ctx, t) and ctx.px[t] <= h.avg * (1 + stop_level(-12, s) / 100):
+        if t not in p.base_weights and _ok(ctx, t) and ctx.px[t] <= h.avg * (1 + stop_level(-12, s, _k(p)["stop_mult"]) / 100):
             _sell_all(p, t, ctx, f"갈아탄 종목 손절선 도달: 평단 ${h.avg:.2f} → ${ctx.px[t]:.2f}")
             continue
         if t in p.base_weights and s.get("sma50") and _ok(ctx, t) and ctx.px[t] < s["sma50"] * 0.9 \

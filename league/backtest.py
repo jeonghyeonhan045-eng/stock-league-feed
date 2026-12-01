@@ -11,6 +11,7 @@ import pandas as pd
 from .broker import Portfolio, TradeError, FEE_RATE
 from .indicators import snapshot, proxy_fear_greed
 from .strategies import Ctx, DECIDE, init_me_like
+from . import adapt
 from .universe import ROSTER, SECTORS, STYLE, DISCRETIONARY, all_tickers
 
 SEED_KRW = 10_000_000
@@ -75,7 +76,7 @@ def run(df: pd.DataFrame, start: str | None, end: str | None, fg_hist: dict | No
     fg_proxy = proxy_fear_greed(df["SPY"], df.get("^VIX"))
     roster = [r for r in ROSTER if (me_cfg or r not in ACCOUNT_IDS) and r not in DISCRETIONARY]
     ports = {pid: Portfolio(pid, float(me_cfg["seedKrw"]) if pid in ACCOUNT_IDS else SEED_KRW) for pid in roster}
-    errors, snaps, log = [], [], []
+    errors, snaps, log, drift_log = [], [], [], []
     for k, i in enumerate(range(i0, i1 + 1)):
         d = dates[i]
         hist = df.iloc[max(0, i - 300): i + 1]
@@ -119,7 +120,15 @@ def run(df: pd.DataFrame, start: str | None, end: str | None, fg_hist: dict | No
                 errors.append({"date": d, "pid": pid, "kind": "Invariant", "msg": str(e)})
             for fl in p.fills[nf:]:
                 log.append(fl.to_dict())
+        for pid in roster:
+            adapt.record(ports[pid], d, fx)
+        spy_hist = ports["spy"].drift.get("hist", []) if "spy" in ports else []
+        for pid in roster:
+            m = adapt.review(pid, ports[pid], d, spy_hist)
+            if m:
+                drift_log.append({"date": d, "pid": pid, "msg": m})
         snaps.append({"date": d, "fx": fx, "fg": fg, **{pid: ports[pid].value_krw(fx) for pid in roster}})
+    run.drift_log = drift_log
     return ports, pd.DataFrame(snaps).set_index("date"), errors, log
 
 
@@ -220,6 +229,9 @@ def main(argv=None):
     print(f"engine errors: {len(errors)}")
     for e in errors[:15]:
         print("  ", e["date"], e["pid"], e["kind"], e["msg"][:150])
+    print(f"temperament drift events: {len(run.drift_log)}")
+    for x in run.drift_log[:12]:
+        print("  ", x["date"], x["pid"], x["msg"])
     print(f"audit problems: {len(probs)}")
     for p in probs[:25]:
         print("  ", p)

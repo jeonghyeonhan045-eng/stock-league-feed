@@ -59,6 +59,7 @@ class Portfolio:
     base_weights: dict = field(default_factory=dict)  # reference mix for account-copy investors
     contrib_krw: float = 0.0  # monthly deposits added on top of the seed (KRW)
     deposits: list = field(default_factory=list)  # [{"ts", "krw", "fx", "usd"}]
+    drift: dict = field(default_factory=dict)  # evidence-based temperament drift (league.adapt)
 
     # ---------- construction ----------
     @classmethod
@@ -73,6 +74,7 @@ class Portfolio:
         p.base_weights = dict(doc.get("baseWeights") or {})
         p.contrib_krw = float(doc.get("contribKrw") or 0)
         p.deposits = list(doc.get("deposits") or [])
+        p.drift = dict(doc.get("drift") or {})
         return p
 
     # ---------- queries ----------
@@ -225,4 +227,4 @@ class Portfolio:
                 "retPct": round(self.ret_pct(fx), 3), "lastFillPx": {k: round(v, 4) for k, v in self.last_fill_px.items()},
                 "entry": dict(self.entry), "soldOn": dict(self.sold_on), "baseWeights": dict(self.base_weights),
                 "contribKrw": round(self.contrib_krw), "investedKrw": round(self.invested_krw()),
-                "deposits": self.deposits[-36:]}
+                "deposits": self.deposits[-36:], "drift": self.drift}

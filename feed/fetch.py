@@ -145,7 +145,15 @@ def fetch_fundamentals():
     def one(t):
         try:
             tk = yf.Ticker(t)
-            info = tk.info or {}
+            info = {}
+            for i in range(3):  # Yahoo drops some parallel requests (401 crumb / 429): retry
+                try:
+                    info = tk.info or {}
+                except Exception:
+                    info = {}
+                if info.get("quoteType") == "ETF" or info.get("marketCap"):
+                    break
+                time.sleep(2 * (i + 1))
             if info.get("quoteType") == "ETF":
                 return
             row = {v: info.get(k) for k, v in FUND_KEYS.items() if info.get(k) is not None}
@@ -177,8 +185,21 @@ def fetch_fundamentals():
         except Exception as e:
             out[t] = {"error": str(e)[:120]}
 
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(4) as ex:
         list(ex.map(one, [t for t in TICKERS if not (t.startswith("^") or "=" in t)]))
+    # names whose fetch failed today keep yesterday's numbers (marked stale) instead of vanishing
+    prev = {}
+    p = OUT / "fundamentals.json"
+    if p.exists():
+        try:
+            prev = json.loads(p.read_text()).get("fundamentals", {})
+        except Exception:
+            prev = {}
+    kept = 0
+    for t in TICKERS:
+        if (not out.get(t) or out[t].get("error") or not out[t].get("mcap")) and prev.get(t, {}).get("mcap"):
+            out[t] = {**prev[t], "stale": True}; kept += 1
+    print("fundamentals", len(out), "ok", sum(1 for v in out.values() if v.get("mcap")), "kept from previous", kept, flush=True)
     return out
 
 
@@ -365,7 +386,7 @@ def refresh_universe():
     try:
         r = requests.get(f"https://raw.githubusercontent.com/{os.environ.get('GITHUB_REPOSITORY')}/daily/universe.json", timeout=30)
         if r.ok:
-            TICKERS = sorted(set(all_tickers()) | set(r.json().get("meta", {})))
+            TICKERS = sorted(set(TICKERS) | set(all_tickers()) | set(r.json().get("meta", {})))  # never shrink
     except Exception as e:
         print("universe refresh failed", e, flush=True)
     print("tickers", len(TICKERS), flush=True)
@@ -434,6 +455,12 @@ def daily():
     meta = index_members()
     for t in EXTRA_NAMES:
         meta.setdefault(t, {"index": ["extra"]})
+    try:  # keep every name from the last universe (held positions must keep their quotes)
+        old = json.loads((OUT / "universe.json").read_text()).get("meta", {})
+    except Exception:
+        old = {}
+    for t, m in old.items():
+        meta.setdefault(t, {k: v for k, v in m.items() if k != "mcap"})
     TICKERS = sorted(set(all_tickers()) | set(meta))
     fund = fetch_fundamentals()
     for t in list(meta):

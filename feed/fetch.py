@@ -49,11 +49,13 @@ def session_label(ts: dt.datetime) -> str:
     return "closed"
 
 
-def fetch_quotes():
-    df = yf.download(TICKERS, period="1d", interval="5m", prepost=True, group_by="ticker",
-                     auto_adjust=False, progress=False, threads=True)
-    quotes, bars = {}, {}
-    for t in TICKERS:
+def _quotes_chunk(tks, quotes, bars):
+    try:
+        df = yf.download(tks, period="1d", interval="5m", prepost=True, group_by="ticker",
+                         auto_adjust=False, progress=False, threads=True)
+    except Exception as e:
+        print("quote chunk failed", e, flush=True); return
+    for t in tks:
         try:
             sub = df[t] if isinstance(df.columns, pd.MultiIndex) else df
             c = sub["Close"].dropna()
@@ -65,6 +67,25 @@ def fetch_quotes():
         quotes[t] = {"px": round(float(c.iloc[-1]), 4), "time": ts.astimezone(dt.timezone.utc).isoformat(),
                      "session": session_label(ts)}
         bars[t] = [[i.astimezone(dt.timezone.utc).strftime("%H:%M"), round(float(v), 4)] for i, v in c.items()]
+
+
+def fetch_quotes():
+    """Core names first (benchmarks, held positions), then the rest in chunks of 300; whatever came
+    back empty is asked for once more. One huge request made Yahoo drop random names (even SPY)."""
+    quotes, bars = {}, {}
+    try:
+        held = set(json.loads(Path("held.json").read_text()).get("tickers", []))
+    except Exception:
+        held = set()
+    core = [t for t in TICKERS if t in held or t in ("SPY", "QQQ", "IEF", "GLD", "TLT", "SMH", "SCHD")]
+    rest = [t for t in TICKERS if t not in set(core)]
+    for i in range(0, len(core), 150):
+        _quotes_chunk(core[i:i + 150], quotes, bars)
+    for i in range(0, len(rest), 300):
+        _quotes_chunk(rest[i:i + 300], quotes, bars)
+    miss = [t for t in TICKERS if t not in quotes and not t.startswith("^") and "=" not in t]
+    for i in range(0, len(miss), 150):
+        _quotes_chunk(miss[i:i + 150], quotes, bars)
     return quotes, bars
 
 

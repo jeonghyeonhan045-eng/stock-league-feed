@@ -185,6 +185,20 @@ def _q(df, row):
     return [[c.strftime("%Y-%m-%d"), float(v)] for c, v in s.items()]
 
 
+def _get(fn, tries=3):
+    """Yahoo answers some parallel calls with 401 'Invalid Crumb' and yfinance then returns an empty
+    frame; retry those a few times with a pause."""
+    for i in range(tries):
+        try:
+            v = fn()
+        except Exception:
+            v = None
+        if v is not None and not (hasattr(v, "empty") and v.empty) and not (isinstance(v, (list, dict)) and not v):
+            return v
+        time.sleep(1.5 * (i + 1))
+    return v
+
+
 def fetch_research(stocks):
     """Deep history per stock: 8 quarters of EPS estimate vs actual, quarterly revenue / net income /
     EPS with year-over-year growth, 4 annual years, margin trend, analyst rating changes (90 days),
@@ -196,7 +210,7 @@ def fetch_research(stocks):
             tk = yf.Ticker(t)
             r = {}
             try:
-                ed = tk.get_earnings_dates(limit=12)
+                ed = _get(lambda: tk.get_earnings_dates(limit=12))
                 if ed is not None and len(ed):
                     ed = ed.reset_index()
                     rows = []
@@ -211,7 +225,7 @@ def fetch_research(stocks):
             except Exception:
                 pass
             try:
-                qi = tk.quarterly_income_stmt
+                qi = _get(lambda: tk.quarterly_income_stmt)
                 rev, ni, eps = _q(qi, "Total Revenue"), _q(qi, "Net Income"), _q(qi, "Diluted EPS")
                 gp, op = _q(qi, "Gross Profit"), _q(qi, "Operating Income")
                 q = []
@@ -230,7 +244,7 @@ def fetch_research(stocks):
             except Exception:
                 pass
             try:
-                ai = tk.income_stmt
+                ai = _get(lambda: tk.income_stmt)
                 yrs = []
                 for c in sorted(ai.columns)[-4:]:
                     rv = ai.at["Total Revenue", c] if "Total Revenue" in ai.index else None
@@ -242,7 +256,7 @@ def fetch_research(stocks):
             except Exception:
                 pass
             try:
-                ud = tk.upgrades_downgrades
+                ud = _get(lambda: tk.upgrades_downgrades, 2)
                 if ud is not None and len(ud):
                     ud = ud.reset_index()
                     cut = pd.Timestamp.now() - pd.Timedelta(days=90)
@@ -255,14 +269,14 @@ def fetch_research(stocks):
             except Exception:
                 pass
             try:
-                et = tk.eps_trend
+                et = _get(lambda: tk.eps_trend, 2)
                 if et is not None and len(et):
                     r["epsTrend"] = {str(i): {k: (None if pd.isna(v) else round(float(v), 4)) for k, v in row.items()}
                                      for i, row in et.iterrows()}
             except Exception:
                 pass
             try:
-                ge = tk.growth_estimates
+                ge = _get(lambda: tk.growth_estimates, 2)
                 if ge is not None and len(ge):
                     r["growthEst"] = {str(i): {k: (None if pd.isna(v) else round(float(v), 4)) for k, v in row.items()}
                                       for i, row in ge.iterrows()}
@@ -272,8 +286,22 @@ def fetch_research(stocks):
         except Exception as e:
             out[t] = {"error": str(e)[:120]}
 
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(3) as ex:
         list(ex.map(one, stocks))
+    # keep yesterday's fields for names whose fetch failed today
+    prev = {}
+    p = OUT / "research.json"
+    if p.exists():
+        try:
+            prev = json.loads(p.read_text()).get("research", {})
+        except Exception:
+            prev = {}
+    kept = 0
+    for t, r in out.items():
+        for k, v in (prev.get(t) or {}).items():
+            if not r.get(k) and v:
+                r[k] = v; kept += 1
+    print("research", len(out), "with quarters", sum(1 for r in out.values() if r.get("quarters")), "fields kept from previous", kept, flush=True)
     return out
 
 

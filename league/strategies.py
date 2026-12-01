@@ -93,6 +93,8 @@ def _ok(ctx, t):
     p = ctx.px.get(t)
     if not (p is not None and p > 0 and math.isfinite(p) and t in ctx.tech):
         return False
+    if ctx.live and t not in ctx.live:
+        return False  # live run: only names with a quote from this very session (never yesterday's close)
     if ctx.session in EXTENDED and ctx.live is not None and t not in ctx.live:
         return False
     return True
@@ -336,9 +338,16 @@ def sector(key):
         good = [t for t in cfg["names"] if _ok(ctx, t) and ctx.tech[t].get("sma50") and ctx.tech[t].get("sma20")
                 and ctx.px[t] > ctx.tech[t]["sma20"] > ctx.tech[t]["sma50"]      # short-term trend confirmed
                 and (ctx.tech[t].get("ret63") or 0) > 0                          # ranking only among real gainers
-                and fund_ok(ctx, t, epsGrowth=(">", -0.2))                       # earnings not collapsing
+                and fund_ok(ctx, t, epsGrowth=(">", -0.2), revGrowth=(">", -0.03), margin=(">", 0))  # a growing, profitable business
                 and (ctx.tech[t].get("rsi14") or 50) < 75 + _k(p)["rsi_shift"]]
-        good.sort(key=lambda t: -(ctx.tech[t].get("ret63") or 0))
+        # rank on price strength AND business growth, not momentum alone
+        def pr(vals):
+            o = sorted(vals); return lambda v: (o.index(v) + 1) / len(o) if v in o else 0.5
+        r63 = pr([ctx.tech[t].get("ret63") or 0 for t in good])
+        rg = pr([(fu(ctx, t).get("revGrowth") or 0) for t in good])
+        eg = pr([(fu(ctx, t).get("epsGrowth") or 0) for t in good])
+        good.sort(key=lambda t: -(0.5 * r63(ctx.tech[t].get("ret63") or 0) + 0.25 * rg(fu(ctx, t).get("revGrowth") or 0)
+                                  + 0.25 * eg(fu(ctx, t).get("epsGrowth") or 0)))
         pick = good[:5]
         e = cfg["etf"]
         if p.qty(e) and _ok(ctx, e) and p.weight(e) > 0.33:
@@ -351,7 +360,7 @@ def sector(key):
             _sell_all(p, e, ctx, f"섹터 내 강세 종목 {len(pick)}개로 늘어 ETF→개별주 전환")
         for t in pick:
             s = ctx.tech[t]
-            _buy_weight(p, t, 0.17, ctx, f"섹터 내 3개월 {f(s.get('ret63'))}% 상위, 50일선 위, RSI {f(s.get('rsi14'),0)}")
+            _buy_weight(p, t, 0.17, ctx, f"섹터 {len(cfg['names'])}개 중 주가 강도·매출·EPS 성장 종합 상위: 3개월 {f(s.get('ret63'))}%, 50일선 위, RSI {f(s.get('rsi14'),0)}")
     return run
 
 

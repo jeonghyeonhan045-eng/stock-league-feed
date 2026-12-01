@@ -39,7 +39,7 @@ def _rank(values: dict, key, higher_better=True):
     vals = {t: v for t, v in values.items() if v is not None}
     if len(vals) < 3:
         return {t: 50.0 for t in vals}
-    order = sorted(vals, key=lambda t: vals[t], reverse=not higher_better)
+    order = sorted(vals, key=lambda t: vals[t], reverse=higher_better)  # best first -> 100
     n = len(order)
     return {t: round(100 * (1 - i / (n - 1)), 1) for i, t in enumerate(order)}
 

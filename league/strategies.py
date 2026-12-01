@@ -27,6 +27,7 @@ class Ctx:
     vix: float | None = None
     session: str | None = None
     news: dict | None = None  # ticker -> [{title, publisher, time, url}]
+    live: set | None = None   # tickers with a price from the current session (extended hours: only these trade)
     fund: dict | None = None  # ticker -> fundamentals (per, fwdPer, eps, revGrowth, margin, fcfYield, nextEarnings, ...)
 
 
@@ -84,9 +85,17 @@ def _mood(ctx):
     return f"공탐 {f(ctx.fg, 0)}({fear_greed_label(ctx.fg)})"
 
 
+EXTENDED = ("pre", "post")
+
+
 def _ok(ctx, t):
+    """Tradable now: valid price, indicators, and in extended hours a price from this very session."""
     p = ctx.px.get(t)
-    return p is not None and p > 0 and math.isfinite(p) and t in ctx.tech
+    if not (p is not None and p > 0 and math.isfinite(p) and t in ctx.tech):
+        return False
+    if ctx.session in EXTENDED and ctx.live is not None and t not in ctx.live:
+        return False
+    return True
 
 
 def _sell_all(p: Portfolio, t, ctx, why):
@@ -484,8 +493,10 @@ def _with_trim(pid, fn):
     def run(p, ctx):
         from .explain import evidence
         p.evidence_fn = lambda t: evidence(ctx, t, ctx.news)
+        p.budget = 1 if ctx.session in EXTENDED else None  # extended hours: one order per investor per run
         fn(p, ctx)
         if cap is None or ctx.day % 5:
+            p.budget = None
             return
         for t in list(p.holdings):
             if t in {SECTORS.get(pid, {}).get("etf")} or not _ok(ctx, t):
@@ -497,6 +508,7 @@ def _with_trim(pid, fn):
                 why = (f"평단 대비 +{gain:.0f}% 상승해 비중 {w*100:.0f}%, 한도 {cap*100:.0f}% 초과분 차익 실현" if gain > 0
                        else f"비중 {w*100:.0f}%로 한도 {cap*100:.0f}% 초과, 초과분 축소")
                 p.target(t, cap, ctx.px[t], why, ctx.date, ctx.fx, tol=0.0)
+        p.budget = None
     return run
 
 

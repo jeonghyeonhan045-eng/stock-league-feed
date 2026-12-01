@@ -60,6 +60,8 @@ class Portfolio:
     contrib_krw: float = 0.0  # monthly deposits added on top of the seed (KRW)
     deposits: list = field(default_factory=list)  # [{"ts", "krw", "fx", "usd"}]
     drift: dict = field(default_factory=dict)  # evidence-based temperament drift (league.adapt)
+    budget: int | None = None  # max fills allowed this run (extended hours: 1); None = unlimited
+    skipped: list = field(default_factory=list)  # orders refused by the budget, for the log
 
     # ---------- construction ----------
     @classmethod
@@ -122,6 +124,9 @@ class Portfolio:
 
     # ---------- trading ----------
     def buy(self, t: str, qty: float, px: float, reason: str, ts: str = "", fx: float = 0.0, meta: dict | None = None) -> Fill | None:
+        if self.budget is not None and self.budget <= 0:
+            self.skipped.append({"side": "BUY", "t": t, "reason": reason})
+            return None
         qty = floor_lot(qty)
         if qty <= 0:
             return None
@@ -143,11 +148,16 @@ class Portfolio:
             self.holdings[t] = Holding(t, qty, px, px)
             self.entry[t] = ts[:10]
         self.last_fill_px[t] = px
+        if self.budget is not None:
+            self.budget -= 1
         f = Fill(self.pid, "BUY", t, qty, px, fee, reason, ts, fx, dict(meta or self.next_meta(t)))
         self.fills.append(f)
         return f
 
     def sell(self, t: str, qty: float, px: float, reason: str, ts: str = "", fx: float = 0.0, meta: dict | None = None) -> Fill | None:
+        if self.budget is not None and self.budget <= 0:
+            self.skipped.append({"side": "SELL", "t": t, "reason": reason})
+            return None
         qty = round(min(floor_lot(qty), self.qty(t)) if qty < self.qty(t) - 1e-9 else self.qty(t), 4)
         if qty <= 0:
             return None
@@ -168,6 +178,8 @@ class Portfolio:
             self.entry.pop(t, None)
         self.last_fill_px[t] = px
         self.sold_on[t] = ts[:10]
+        if self.budget is not None:
+            self.budget -= 1
         f = Fill(self.pid, "SELL", t, qty, px, fee, reason, ts, fx, dict(meta or self.next_meta(t)))
         self.fills.append(f)
         return f
@@ -221,7 +233,7 @@ class Portfolio:
 
     def to_doc(self, fx: float) -> dict:
         self.check()
-        return {"cashUsd": round(self.cash, 4),
+        return {"seedKrw": round(self.seed_krw), "cashUsd": round(self.cash, 4),
                 "holdings": [h.to_dict() for h in sorted(self.holdings.values(), key=lambda x: -x.qty * x.px)],
                 "valueUsd": round(self.value_usd(), 2), "valueKrw": round(self.value_krw(fx)),
                 "retPct": round(self.ret_pct(fx), 3), "lastFillPx": {k: round(v, 4) for k, v in self.last_fill_px.items()},

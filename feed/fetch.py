@@ -446,7 +446,7 @@ def daily():
     print("universe", len(meta), {k: len(v) for k, v in pools.items()}, flush=True)
     TICKERS = sorted(set(all_tickers()) | set(meta))
     stocks = [t for t in TICKERS if t in fund and not fund[t].get("error")]
-    df = yf.download(TICKERS, period="2y", interval="1d", group_by="ticker", auto_adjust=True,
+    df = yf.download(TICKERS, period="6y", interval="1d", group_by="ticker", auto_adjust=True,
                      progress=False, threads=True, actions=True)
     closes = pd.DataFrame({t: df[t]["Close"] for t in TICKERS if t in df.columns.get_level_values(0)})
     divs = {}

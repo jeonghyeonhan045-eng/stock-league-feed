@@ -439,6 +439,10 @@ def refresh_universe():
         r = requests.get(f"https://raw.githubusercontent.com/{os.environ.get('GITHUB_REPOSITORY')}/daily/universe.json", timeout=30)
         if r.ok:
             TICKERS = sorted(set(TICKERS) | set(all_tickers()) | set(r.json().get("meta", {})))  # never shrink
+        try:
+            TICKERS = sorted(set(TICKERS) | set(json.loads(Path("held.json").read_text()).get("tickers", [])))
+        except Exception:
+            pass
     except Exception as e:
         print("universe refresh failed", e, flush=True)
     print("tickers", len(TICKERS), flush=True)
@@ -512,7 +516,11 @@ def daily():
         old = json.loads((OUT / "universe.json").read_text()).get("meta", {})
     except Exception:
         old = {}
-    pick = set(top) | {t for t, m in idx.items() if "sp500" in m["index"]} | set(EXTRA_NAMES) \
+    try:
+        held = set(json.loads(Path("held.json").read_text()).get("tickers", []))
+    except Exception:
+        held = set()
+    pick = held | set(top) | {t for t, m in idx.items() if "sp500" in m["index"]} | set(EXTRA_NAMES) \
         | {t for t in old if t in within}
     meta = {}
     for t in pick:

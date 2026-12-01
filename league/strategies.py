@@ -442,20 +442,36 @@ DECIDE = {"pure_a": discretionary, "pure_b": discretionary, "balanced": balanced
 DECIDE.update({k: sector(k) for k in SECTORS})
 
 
-def init_me_like(p: Portfolio, ctx: Ctx, weights: dict, value_krw: float, loss_mult: float):
-    """Build a copy of a real account: `weights` of value_krw, avg cost = px * loss_mult.
-    The parameters come from the private league database at run time, never from this repo."""
+def init_me_like(p: Portfolio, ctx: Ctx, account: dict):
+    """Copy the user's real account. `account` comes from the private league database, never from
+    this repo: either {"holdings": [{t, qty, avg}], "cashUsd"} (exact) or legacy {weights, valueKrw, lossMult}.
+    seedKrw = cost basis in USD x today's rate unless the account gives one."""
     from .broker import Holding
-    usd = value_krw / ctx.fx
-    p.cash = usd
-    p.base_weights = dict(weights)
-    for t, w in weights.items():
-        px = ctx.px[t]
-        q = int(math.floor(usd * w / px))
-        p.cash -= q * px
-        p.holdings[t] = Holding(t, q, px * loss_mult, px)
-        p.last_fill_px[t] = px
-        p.entry[t] = ctx.date
+    p.cash = float(account.get("cashUsd") or 0)
+    if account.get("holdings"):
+        cost = 0.0
+        for h in account["holdings"]:
+            t, q, avg = h["t"], int(h["qty"]), float(h["avg"])
+            px = ctx.px.get(t, avg)
+            p.holdings[t] = Holding(t, q, avg, px)
+            p.last_fill_px[t] = px
+            p.entry[t] = ctx.date
+            cost += q * avg
+        p.seed_krw = float(account.get("seedKrw") or round((cost + p.cash) * ctx.fx))
+        v = sum(h.qty * h.px for h in p.holdings.values())
+        p.base_weights = {t: round(h.qty * h.px / v, 4) for t, h in p.holdings.items()} if v else {}
+    else:
+        weights, value_krw, loss_mult = account["weights"], account["valueKrw"], account["lossMult"]
+        usd = value_krw / ctx.fx
+        p.cash = usd
+        p.base_weights = dict(weights)
+        for t, w in weights.items():
+            px = ctx.px[t]
+            q = int(math.floor(usd * w / px))
+            p.cash -= q * px
+            p.holdings[t] = Holding(t, q, px * loss_mult, px)
+            p.last_fill_px[t] = px
+            p.entry[t] = ctx.date
     p.check()
 
 CAPS = {"balanced": .15, "aggressive": .25, "smallcap": .18, "value": .18, "contrarian": .18, "claude": .40}

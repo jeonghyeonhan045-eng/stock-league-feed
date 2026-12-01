@@ -75,7 +75,7 @@ def run(df: pd.DataFrame, start: str | None, end: str | None, fg_hist: dict | No
     i1 = max(i for i, d in enumerate(dates) if end is None or d <= end)
     fg_proxy = proxy_fear_greed(df["SPY"], df.get("^VIX"))
     roster = [r for r in ROSTER if (me_cfg or r not in ACCOUNT_IDS) and r not in DISCRETIONARY]
-    ports = {pid: Portfolio(pid, float(me_cfg["seedKrw"]) if pid in ACCOUNT_IDS else SEED_KRW) for pid in roster}
+    ports = {pid: Portfolio(pid, float(me_cfg.get("seedKrw") or SEED_KRW) if pid in ACCOUNT_IDS else SEED_KRW) for pid in roster}
     errors, snaps, log, drift_log = [], [], [], []
     for k, i in enumerate(range(i0, i1 + 1)):
         d = dates[i]
@@ -97,12 +97,13 @@ def run(df: pd.DataFrame, start: str | None, end: str | None, fg_hist: dict | No
             for pid in roster:
                 p = ports[pid]
                 if pid in ACCOUNT_IDS:
-                    init_me_like(p, ctx, me_cfg["weights"], me_cfg["valueKrw"], me_cfg["lossMult"])
+                    init_me_like(p, ctx, me_cfg)
                 else:
                     p.cash = SEED_KRW / fx
         if k > 0 and deposit_due(d, dates[i - 1]):
             for pid in roster:
-                ports[pid].deposit(MONTHLY_KRW, fx, d)
+                if pid != "me":  # the real account gets no simulated deposits (user rule)
+                    ports[pid].deposit(MONTHLY_KRW, fx, d)
         for pid in roster:
             p = ports[pid]
             nf = len(p.fills)

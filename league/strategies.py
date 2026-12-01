@@ -56,6 +56,8 @@ def fund_ok(ctx, t, **need):
         v = f_.get(key)
         if v is None:
             continue
+        if key in ("per", "fwdPer", "peg") and v <= 0:
+            return False  # negative P/E = losses, never "cheap"
         if op == "<" and not v < val: return False
         if op == ">" and not v > val: return False
     return True
@@ -64,8 +66,9 @@ def fund_ok(ctx, t, **need):
 def fund_txt(ctx, t):
     f_ = fu(ctx, t)
     bits = []
-    if f_.get("fwdPer") is not None: bits.append(f"선행PER {f_['fwdPer']:.1f}")
-    elif f_.get("per") is not None: bits.append(f"PER {f_['per']:.1f}")
+    pe = f_.get("fwdPer") if f_.get("fwdPer") is not None else f_.get("per")
+    if pe is not None:
+        bits.append("선행 적자" if pe <= 0 else f"{'선행' if f_.get('fwdPer') is not None else ''}PER {pe:.1f}")
     if f_.get("epsGrowth") is not None: bits.append(f"EPS성장 {f_['epsGrowth']*100:+.0f}%")
     if f_.get("revGrowth") is not None: bits.append(f"매출성장 {f_['revGrowth']*100:+.0f}%")
     if f_.get("fcfYield") is not None: bits.append(f"FCF수익률 {f_['fcfYield']:.1f}%")

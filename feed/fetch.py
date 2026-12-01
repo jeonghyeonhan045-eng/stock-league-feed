@@ -130,6 +130,106 @@ def fetch_fundamentals():
     return out
 
 
+def _q(df, row):
+    """Last 8 quarterly values of an income-statement row, oldest first."""
+    if df is None or row not in df.index:
+        return []
+    s = df.loc[row].dropna().sort_index().tail(8)
+    return [[c.strftime("%Y-%m-%d"), float(v)] for c, v in s.items()]
+
+
+def fetch_research():
+    """Deep history per stock: 8 quarters of EPS estimate vs actual, quarterly revenue / net income /
+    EPS with year-over-year growth, 4 annual years, margin trend, analyst rating changes (90 days),
+    EPS estimate revisions and growth estimates."""
+    out = {}
+    for t in TICKERS:
+        if t.startswith("^") or "=" in t:
+            continue
+        try:
+            tk = yf.Ticker(t)
+            if (tk.info or {}).get("quoteType") == "ETF":
+                continue
+            r = {}
+            try:
+                ed = tk.get_earnings_dates(limit=12)
+                if ed is not None and len(ed):
+                    ed = ed.reset_index()
+                    rows = []
+                    for _, x in ed.iterrows():
+                        if pd.isna(x.get("Reported EPS")):
+                            continue
+                        rows.append({"date": x.iloc[0].isoformat()[:10],
+                                     "est": None if pd.isna(x.get("EPS Estimate")) else round(float(x["EPS Estimate"]), 4),
+                                     "act": round(float(x["Reported EPS"]), 4),
+                                     "surprisePct": None if pd.isna(x.get("Surprise(%)")) else round(float(x["Surprise(%)"]), 2)})
+                    r["epsHistory"] = rows[:8]
+            except Exception:
+                pass
+            try:
+                qi = tk.quarterly_income_stmt
+                rev, ni, eps = _q(qi, "Total Revenue"), _q(qi, "Net Income"), _q(qi, "Diluted EPS")
+                gp, op = _q(qi, "Gross Profit"), _q(qi, "Operating Income")
+                q = []
+                for i, (d, v) in enumerate(rev):
+                    row = {"q": d, "revenue": v}
+                    if i >= 4 and rev[i - 4][1]:
+                        row["revYoY"] = round((v / rev[i - 4][1] - 1) * 100, 1)
+                    m = {x[0]: x[1] for x in ni}; e = {x[0]: x[1] for x in eps}
+                    g = {x[0]: x[1] for x in gp}; o = {x[0]: x[1] for x in op}
+                    if d in m: row["netIncome"] = m[d]; row["netMargin"] = round(m[d] / v * 100, 1) if v else None
+                    if d in e: row["eps"] = e[d]
+                    if d in g and v: row["grossMargin"] = round(g[d] / v * 100, 1)
+                    if d in o and v: row["opMargin"] = round(o[d] / v * 100, 1)
+                    q.append(row)
+                r["quarters"] = q
+            except Exception:
+                pass
+            try:
+                ai = tk.income_stmt
+                yrs = []
+                for c in sorted(ai.columns)[-4:]:
+                    rv = ai.at["Total Revenue", c] if "Total Revenue" in ai.index else None
+                    n_ = ai.at["Net Income", c] if "Net Income" in ai.index else None
+                    e_ = ai.at["Diluted EPS", c] if "Diluted EPS" in ai.index else None
+                    yrs.append({"year": c.strftime("%Y"), "revenue": None if pd.isna(rv) else float(rv),
+                                "netIncome": None if pd.isna(n_) else float(n_), "eps": None if pd.isna(e_) else float(e_)})
+                r["annual"] = yrs
+            except Exception:
+                pass
+            try:
+                ud = tk.upgrades_downgrades
+                if ud is not None and len(ud):
+                    ud = ud.reset_index()
+                    cut = pd.Timestamp.now() - pd.Timedelta(days=90)
+                    ud = ud[pd.to_datetime(ud.iloc[:, 0]).dt.tz_localize(None) >= cut].head(12)
+                    r["ratingChanges"] = [{"date": str(x.iloc[0])[:10], "firm": x.get("Firm"), "to": x.get("ToGrade"),
+                                           "from": x.get("FromGrade"), "action": x.get("Action"),
+                                           "target": None if pd.isna(x.get("currentPriceTarget", float("nan"))) else float(x.get("currentPriceTarget")),
+                                           "prevTarget": None if pd.isna(x.get("priorPriceTarget", float("nan"))) else float(x.get("priorPriceTarget"))}
+                                          for _, x in ud.iterrows()]
+            except Exception:
+                pass
+            try:
+                et = tk.eps_trend
+                if et is not None and len(et):
+                    r["epsTrend"] = {str(i): {k: (None if pd.isna(v) else round(float(v), 4)) for k, v in row.items()}
+                                     for i, row in et.iterrows()}
+            except Exception:
+                pass
+            try:
+                ge = tk.growth_estimates
+                if ge is not None and len(ge):
+                    r["growthEst"] = {str(i): {k: (None if pd.isna(v) else round(float(v), 4)) for k, v in row.items()}
+                                      for i, row in ge.iterrows()}
+            except Exception:
+                pass
+            out[t] = r
+        except Exception as e:
+            out[t] = {"error": str(e)[:120]}
+    return out
+
+
 def write(name, obj):
     OUT.mkdir(exist_ok=True)
     (OUT / name).write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
@@ -228,6 +328,7 @@ def daily():
             news[t] = rows
     write("news.json", {"updated": now_iso(), "news": news})
     write("fundamentals.json", {"updated": now_iso(), "fundamentals": fetch_fundamentals()})
+    write("research.json", {"updated": now_iso(), "research": fetch_research()})
     write("fear_greed.json", fetch_fear_greed())
     push(f"daily {now_iso()}", "daily")
     print("daily done", closes.shape, len(news), "news tickers")

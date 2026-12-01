@@ -108,6 +108,43 @@ def dossier(t, f: dict, r: dict, close: pd.Series | None, vol: pd.Series | None)
     return d
 
 
+def entry_score(d) -> tuple[int | None, list[str]]:
+    """Is now a reasonable time to buy? Absolute 0-100 from where the price sits in its trend
+    (200/50-day lines), RSI, room to the analyst target, earnings within a week and volatility.
+    Recomputed whenever the dossiers are rebuilt (each daily feed, twice a day)."""
+    p, a = d.get("price") or {}, d.get("analyst") or {}
+    last, s50, s200, rsi = p.get("last"), p.get("sma50"), p.get("sma200"), p.get("rsi14")
+    if not (last and s200 and s50 and rsi is not None):
+        return None, ["주가 이력이 짧아 타이밍 점수 없음"]
+    why, parts = [], []
+    r = (last / s200 - 1) * 100
+    parts.append(15 if r < -15 else 35 if r < 0 else 85 if r < 15 else 60 if r < 30 else 30)
+    why.append(f"200일선 대비 {r:+.0f}%" + (" (장기 하락 추세)" if r < 0 else " (과열권)" if r >= 30 else ""))
+    if last >= s50:
+        parts.append(70); why.append("50일선 위")
+    elif s50 >= s200 and last >= s200:
+        parts.append(85); why.append("상승 추세 속 50일선 아래 눌림")
+    else:
+        parts.append(25); why.append("50일선 아래 하락 흐름")
+    parts.append(55 if rsi < 30 else 80 if rsi < 45 else 70 if rsi < 60 else 45 if rsi < 70 else 20)
+    why.append(f"RSI {rsi:.0f}" + (" 과매도" if rsi < 30 else " 과열" if rsi >= 70 else ""))
+    if a.get("upside") is not None and (a.get("n") or 0) >= 3:
+        u = max(-20, min(50, a["upside"]))
+        parts.append(round((u + 20) / 70 * 100)); why.append(f"애널리스트 목표가까지 {a['upside']:+.0f}%")
+    sc = sum(parts) / len(parts)
+    ne = d.get("nextEarnings")
+    if ne:
+        try:
+            days = (pd.Timestamp(ne).tz_localize(None) if pd.Timestamp(ne).tzinfo is None else pd.Timestamp(ne).tz_convert(None)) - pd.Timestamp.now()
+            if 0 <= days.days <= 7:
+                sc -= 15; why.append(f"실적 발표 {days.days}일 남음(변동 위험)")
+        except Exception:
+            pass
+    if (p.get("vol20") or 0) > 80:
+        sc -= 10; why.append(f"변동성 연 {p['vol20']:.0f}%로 큼")
+    return max(0, min(100, round(sc))), why
+
+
 def score_all(dossiers: dict):
     """Sector-relative 0-100 scores; with fewer than 5 peers, rank against the whole universe."""
     by_sector = {}
@@ -155,9 +192,10 @@ def score_all(dossiers: dict):
             # each part averages up to 3 measures; with fewer, pull it toward 50 so one noisy number
             # (a one-off revenue jump, a single big surprise) cannot make a 100 on its own
             sc[name] = round(50 + (st.mean(parts) - 50) * len(parts) / len(ms)) if parts else None
+        sc["entry"], d["entryWhy"] = entry_score(d)
         have = [v for v in sc.values() if v is not None]
         # a total needs at least 4 of the 5 parts, so one strong part cannot carry a half-empty score
-        sc["total"] = round(st.mean(have)) if len(have) >= 4 else None
+        sc["total"] = round(st.mean(have)) if len(have) >= 5 else None
         d["scores"] = sc
         d["peers"] = len(g)
 
@@ -195,6 +233,8 @@ def summary_ko(d) -> dict:
         lines.append(f"다음 실적 발표 {d['nextEarnings'][:10]}" + (f", EPS 예상 {d['nextEpsEst']}" if d.get("nextEpsEst") is not None else ""))
     if p:
         lines.append(f"주가: {p.get('trend')}, 52주 고점 대비 {p.get('off_high252', 0):.0f}%, RSI {p.get('rsi14', 0):.0f}")
+    if (d.get("scores") or {}).get("entry") is not None:
+        lines.append(f"지금 매수 타이밍 {d['scores']['entry']}점: " + ", ".join(d.get("entryWhy") or []))
     # strengths / risks
     if (d.get("revYoYLast") or 0) > 20: plus.append(f"매출 성장 전년비 {d['revYoYLast']:+.0f}%")
     if (d.get("revAccel") or 0) > 3: plus.append("성장 가속")

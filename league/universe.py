@@ -61,7 +61,7 @@ EXTRA_NAMES = [
     "SNOW", "NET", "MDB", "ZS", "TEAM", "DDOG", "CRWD", "NVO", "AZN", "SAP", "SONY", "TM", "UBER", "SPOT",
     "RIVN", "LCID", "NIO", "XPEV", "LI", "GRAB", "CPNG", "RBLX", "TTD", "ROKU", "PINS", "SNAP", "DKNG",
     "MRNA", "CRSP", "VKTX", "RXRX", "ALAB", "CRDO", "VRT", "ANET", "SMCI", "MP", "UUUU", "LEU", "GEV",
-    "SPCX", "ANT",
+    "SPCX", "ANT", "ZETA", "SNDK", "CRWV", "OKLO", "RKLB", "IONQ",
 ]
 
 GICS_TO_SECTOR = {

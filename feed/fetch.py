@@ -85,6 +85,8 @@ WIKI = {
     "sp500": "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
     "sp400": "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies",
     "ndx": "https://en.wikipedia.org/wiki/Nasdaq-100",
+    "sp600": "https://en.wikipedia.org/wiki/List_of_S%26P_600_companies",
+    "r1000": "https://en.wikipedia.org/wiki/Russell_1000_Index",
 }
 
 
@@ -102,9 +104,12 @@ def index_members():
     for idx, url in WIKI.items():
         try:
             html = requests.get(url, headers=UA, timeout=30).text
-            for df in pd.read_html(StringIO(html)):
+            tables = [df for df in pd.read_html(StringIO(html)) if _col(df, "symbol", "ticker") is not None]
+            tables.sort(key=len, reverse=True)
+            print("index", idx, "tables", [len(x) for x in tables[:3]], flush=True)
+            for df in tables[:1]:
                 sym = _col(df, "symbol", "ticker")
-                if sym is None or len(df) < 90:
+                if len(df) < 90:
                     continue
                 nm, sec, sub = _col(df, "security", "company"), _col(df, "gics sector", "sector"), _col(df, "sub-industry", "sub industry")
                 for _, r in df.iterrows():
@@ -383,6 +388,8 @@ def loop(minutes, every):
         except Exception as e:
             print("loop error:", e, flush=True)
         n += 1
+        if n % 60 == 0:
+            refresh_universe()
         time.sleep(max(5, every - (time.time() - t0)))
 
 

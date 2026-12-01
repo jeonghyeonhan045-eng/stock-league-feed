@@ -21,7 +21,9 @@ import requests
 import yfinance as yf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from league.universe import all_tickers  # noqa: E402
+from league.universe import all_tickers, EXTRA_NAMES, YF_TO_GICS, build_pools  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor
+from io import StringIO
 
 OUT = Path("out")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36"}
@@ -79,6 +81,48 @@ def fetch_fear_greed():
         return {"error": str(e)[:200]}
 
 
+WIKI = {
+    "sp500": "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
+    "sp400": "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies",
+    "ndx": "https://en.wikipedia.org/wiki/Nasdaq-100",
+}
+
+
+def _col(df, *keys):
+    for c in df.columns:
+        cl = str(c).lower()
+        if any(k in cl for k in keys):
+            return c
+    return None
+
+
+def index_members():
+    """ticker -> {name, sector (GICS), sub, index:[...]} from the Wikipedia constituent tables."""
+    meta = {}
+    for idx, url in WIKI.items():
+        try:
+            html = requests.get(url, headers=UA, timeout=30).text
+            for df in pd.read_html(StringIO(html)):
+                sym = _col(df, "symbol", "ticker")
+                if sym is None or len(df) < 90:
+                    continue
+                nm, sec, sub = _col(df, "security", "company"), _col(df, "gics sector", "sector"), _col(df, "sub-industry", "sub industry")
+                for _, r in df.iterrows():
+                    t = str(r[sym]).strip().replace(".", "-")
+                    if not t or t == "nan" or len(t) > 6:
+                        continue
+                    m = meta.setdefault(t, {"index": []})
+                    m["index"].append(idx)
+                    if nm is not None and not m.get("name"): m["name"] = str(r[nm])
+                    if sec is not None and not m.get("sector"): m["sector"] = str(r[sec])
+                    if sub is not None and not m.get("sub"): m["sub"] = str(r[sub])
+                break
+        except Exception as e:
+            print("index fetch failed", idx, e, flush=True)
+    print("index members", len(meta), flush=True)
+    return meta
+
+
 FUND_KEYS = {
     "trailingPE": "per", "forwardPE": "fwdPer", "trailingEps": "eps", "forwardEps": "fwdEps",
     "priceToBook": "pbr", "pegRatio": "peg", "trailingPegRatio": "peg2", "revenueGrowth": "revGrowth",
@@ -92,15 +136,15 @@ FUND_KEYS = {
 def fetch_fundamentals():
     """Valuation, growth, quality and the next/last earnings (EPS estimate vs actual) per stock."""
     out = {}
-    for t in TICKERS:
-        if t.startswith("^") or "=" in t:
-            continue
+
+    def one(t):
         try:
             tk = yf.Ticker(t)
             info = tk.info or {}
             if info.get("quoteType") == "ETF":
-                continue
+                return
             row = {v: info.get(k) for k, v in FUND_KEYS.items() if info.get(k) is not None}
+            row["name"] = info.get("shortName") or info.get("longName")
             if row.get("fcf") and row.get("mcap"):
                 row["fcfYield"] = round(row["fcf"] / row["mcap"] * 100, 2)
             try:
@@ -127,6 +171,9 @@ def fetch_fundamentals():
             out[t] = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in row.items()}
         except Exception as e:
             out[t] = {"error": str(e)[:120]}
+
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(one, [t for t in TICKERS if not (t.startswith("^") or "=" in t)]))
     return out
 
 
@@ -138,18 +185,15 @@ def _q(df, row):
     return [[c.strftime("%Y-%m-%d"), float(v)] for c, v in s.items()]
 
 
-def fetch_research():
+def fetch_research(stocks):
     """Deep history per stock: 8 quarters of EPS estimate vs actual, quarterly revenue / net income /
     EPS with year-over-year growth, 4 annual years, margin trend, analyst rating changes (90 days),
     EPS estimate revisions and growth estimates."""
     out = {}
-    for t in TICKERS:
-        if t.startswith("^") or "=" in t:
-            continue
+
+    def one(t):
         try:
             tk = yf.Ticker(t)
-            if (tk.info or {}).get("quoteType") == "ETF":
-                continue
             r = {}
             try:
                 ed = tk.get_earnings_dates(limit=12)
@@ -227,6 +271,9 @@ def fetch_research():
             out[t] = r
         except Exception as e:
             out[t] = {"error": str(e)[:120]}
+
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(one, stocks))
     return out
 
 
@@ -279,7 +326,20 @@ def macro_update(fg=None):
     write("macro.json", m)
 
 
+def refresh_universe():
+    """Live loop: take the ticker list from universe.json on the `daily` branch."""
+    global TICKERS
+    try:
+        r = requests.get(f"https://raw.githubusercontent.com/{os.environ.get('GITHUB_REPOSITORY')}/daily/universe.json", timeout=30)
+        if r.ok:
+            TICKERS = sorted(set(all_tickers()) | set(r.json().get("meta", {})))
+    except Exception as e:
+        print("universe refresh failed", e, flush=True)
+    print("tickers", len(TICKERS), flush=True)
+
+
 def loop(minutes, every):
+    refresh_universe()
     ensure_out()
     end = time.time() + minutes * 60
     n = 0
@@ -299,7 +359,28 @@ def loop(minutes, every):
 
 
 def daily():
+    global TICKERS
     ensure_out("daily")
+    meta = index_members()
+    for t in EXTRA_NAMES:
+        meta.setdefault(t, {"index": ["extra"]})
+    TICKERS = sorted(set(all_tickers()) | set(meta))
+    fund = fetch_fundamentals()
+    for t in list(meta):
+        f_ = fund.get(t) or {}
+        if not f_ or f_.get("error") or not f_.get("mcap"):
+            meta.pop(t)  # no data: delisted, renamed or not yet trading
+            continue
+        m = meta[t]
+        m["mcap"] = f_["mcap"]
+        m.setdefault("name", f_.get("name") or t)
+        m.setdefault("sector", YF_TO_GICS.get(f_.get("sector") or "", f_.get("sector")))
+        m.setdefault("sub", f_.get("industry"))
+    pools = build_pools(meta)
+    write("universe.json", {"updated": now_iso(), "meta": meta, "pools": pools})
+    print("universe", len(meta), {k: len(v) for k, v in pools.items()}, flush=True)
+    TICKERS = sorted(set(all_tickers()) | set(meta))
+    stocks = [t for t in TICKERS if t in fund and not fund[t].get("error")]
     df = yf.download(TICKERS, period="2y", interval="1d", group_by="ticker", auto_adjust=True,
                      progress=False, threads=True)
     closes = pd.DataFrame({t: df[t]["Close"] for t in TICKERS if t in df.columns.get_level_values(0)})
@@ -311,9 +392,8 @@ def daily():
     with gzip.open(OUT / "volume.csv.gz", "wt") as fh:
         vols.to_csv(fh)
     news = {}
-    for t in TICKERS:
-        if t.startswith("^") or "=" in t:
-            continue
+
+    def one_news(t):
         try:
             items = yf.Ticker(t).news or []
         except Exception:
@@ -326,9 +406,12 @@ def daily():
                          "url": (c.get("canonicalUrl") or {}).get("url") or c.get("link")})
         if rows:
             news[t] = rows
+
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(one_news, [t for t in TICKERS if not (t.startswith("^") or "=" in t)]))
     write("news.json", {"updated": now_iso(), "news": news})
-    write("fundamentals.json", {"updated": now_iso(), "fundamentals": fetch_fundamentals()})
-    write("research.json", {"updated": now_iso(), "research": fetch_research()})
+    write("fundamentals.json", {"updated": now_iso(), "fundamentals": fund})
+    write("research.json", {"updated": now_iso(), "research": fetch_research(stocks)})
     write("fear_greed.json", fetch_fear_greed())
     push(f"daily {now_iso()}", "daily")
     print("daily done", closes.shape, len(news), "news tickers")

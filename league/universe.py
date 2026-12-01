@@ -31,6 +31,8 @@ EXTRA = ["QQQ", "^VIX", "KRW=X"]
 
 def all_tickers() -> list[str]:
     s = {BENCH} | set(EXTRA) | set(WATCH)
+    if WIDE:
+        s |= set(WIDE.get("meta") or {})
     for v in STYLE.values():
         s |= set(v)
     for v in SECTORS.values():
@@ -41,3 +43,84 @@ def all_tickers() -> list[str]:
 DISCRETIONARY = ["pure_a", "pure_b"]  # live-only, skipped in rule backtests
 ROSTER = (DISCRETIONARY + ["balanced", "aggressive", "defensive", "value", "contrarian", "smallcap", "claude"]
           + list(SECTORS) + ["spy", "me", "clone_hold", "clone_swing", "clone_reset"])
+
+
+# ---- Wide universe -------------------------------------------------------------------------
+# The daily feed builds universe.json (S&P 500 + S&P MidCap 400 + Nasdaq-100 + EXTRA_NAMES), with
+# GICS sector, sub-industry and market cap per name, and assigns each investor a candidate pool.
+# When that file is present, the static lists above are extended with those pools; without it
+# (old backtests) the static lists are used as they are.
+EXTRA_NAMES = [
+    # popular growth and small/mid caps that are often outside the big indexes, and recent IPOs
+    "BE", "PL", "RKLB", "ASTS", "IONQ", "RGTI", "QBTS", "OKLO", "SMR", "NNE", "LUNR", "ACHR", "JOBY", "HIMS",
+    "SOFI", "HOOD", "COIN", "MSTR", "PLTR", "APP", "RDDT", "DUOL", "TOST", "ELF", "AFRM", "S", "PATH", "U",
+    "NBIS", "CRWV", "CRCL", "FIG", "KLAR", "CIFR", "IREN", "APLD", "WULF", "TEM", "SOUN", "BBAI", "UPST",
+    "CELH", "CAVA", "ONON", "BIRK", "ARM", "TSM", "ASML", "SHOP", "SE", "MELI", "NU", "BABA", "PDD", "JD",
+    "SNOW", "NET", "MDB", "ZS", "TEAM", "DDOG", "CRWD", "NVO", "AZN", "SAP", "SONY", "TM", "UBER", "SPOT",
+    "RIVN", "LCID", "NIO", "XPEV", "LI", "GRAB", "CPNG", "RBLX", "TTD", "ROKU", "PINS", "SNAP", "DKNG",
+    "MRNA", "CRSP", "VKTX", "RXRX", "ALAB", "CRDO", "VRT", "ANET", "SMCI", "MP", "UUUU", "LEU", "GEV",
+    "SPCX", "ANT",
+]
+
+GICS_TO_SECTOR = {
+    "Information Technology": "tech", "Communication Services": "tech", "Health Care": "health",
+    "Financials": "fin", "Energy": "energy", "Materials": "energy", "Utilities": "reit",
+    "Real Estate": "reit", "Consumer Discretionary": "consumer", "Consumer Staples": "consumer",
+    "Industrials": "industrial",
+}
+YF_TO_GICS = {  # Yahoo's sector names for names that are not in an index
+    "Technology": "Information Technology", "Communication Services": "Communication Services",
+    "Healthcare": "Health Care", "Financial Services": "Financials", "Energy": "Energy",
+    "Basic Materials": "Materials", "Utilities": "Utilities", "Real Estate": "Real Estate",
+    "Consumer Cyclical": "Consumer Discretionary", "Consumer Defensive": "Consumer Staples",
+    "Industrials": "Industrials",
+}
+
+
+def league_sector(gics: str | None, sub: str | None) -> str | None:
+    if sub and "semiconductor" in sub.lower():
+        return "semis"
+    return GICS_TO_SECTOR.get(gics or "")
+
+
+def build_pools(meta: dict) -> dict:
+    """meta: ticker -> {sector (GICS), sub, mcap, index:[...]}. Returns investor -> tickers."""
+    B = 1e9
+    pools = {k: [] for k in list(SECTORS) + ["balanced", "aggressive", "value", "contrarian", "smallcap"]}
+    for t, m in sorted(meta.items()):
+        mc = m.get("mcap") or 0
+        sp = "sp500" in (m.get("index") or [])
+        sec = league_sector(m.get("sector"), m.get("sub"))
+        if sec and mc >= 2 * B:
+            pools[sec].append(t)
+        if sp and mc >= 150 * B:
+            pools["balanced"].append(t)
+        if mc >= 5 * B:
+            pools["aggressive"].append(t)
+            pools["value"].append(t)
+        if sp and mc >= 10 * B:
+            pools["contrarian"].append(t)
+        if 0.3 * B <= mc <= 25 * B:
+            pools["smallcap"].append(t)
+    return pools
+
+
+def _load_wide():
+    import json, os
+    from pathlib import Path
+    p = Path(os.environ.get("LEAGUE_UNIVERSE") or Path(__file__).resolve().parents[1] / "universe.json")
+    if not p.exists():
+        return None
+    try:
+        u = json.loads(p.read_text())
+    except Exception:
+        return None
+    for k, names in (u.get("pools") or {}).items():
+        if k in SECTORS:
+            SECTORS[k]["names"] = list(dict.fromkeys(SECTORS[k]["names"] + names))
+        elif k in STYLE:
+            STYLE[k] = list(dict.fromkeys(STYLE[k] + names))
+    return u
+
+
+WIDE = _load_wide()

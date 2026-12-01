@@ -128,6 +128,58 @@ def index_members():
     return meta
 
 
+UNIVERSE_SIZE = 2000
+SYMDIR = ["https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
+          "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt"]
+SKIP_WORDS = ("warrant", "unit", "right", "preferred", "depositary share", "notes due", "%", "acquisition corp")
+
+
+def listed_stocks():
+    """Every common stock on Nasdaq / NYSE / NYSE American from Nasdaq's public symbol directory
+    (no ETFs, test issues, warrants, units, rights, preferreds or SPACs)."""
+    out = []
+    for url in SYMDIR:
+        try:
+            lines = requests.get(url, headers=UA, timeout=30).text.splitlines()
+        except Exception as e:
+            print("symbol directory failed", url, e, flush=True); continue
+        head = lines[0].split("|")
+        for ln in lines[1:]:
+            r = dict(zip(head, ln.split("|")))
+            sym = r.get("Symbol") or r.get("ACT Symbol") or ""
+            name = (r.get("Security Name") or "").lower()
+            if not sym or r.get("ETF") == "Y" or r.get("Test Issue") == "Y" or any(c in sym for c in "$.^="):
+                continue
+            if any(w in name for w in SKIP_WORDS):
+                continue
+            out.append(sym.replace(".", "-"))
+    print("listed common stocks", len(out), flush=True)
+    return sorted(set(out))
+
+
+def top_by_dollar_volume(syms, keep):
+    """Average daily dollar volume over the last month; returns the `keep` most traded."""
+    dv = {}
+    for i in range(0, len(syms), 800):
+        chunk = syms[i:i + 800]
+        try:
+            df = yf.download(chunk, period="1mo", interval="1d", group_by="ticker", auto_adjust=False,
+                             progress=False, threads=True)
+        except Exception as e:
+            print("dv chunk failed", e, flush=True); continue
+        for t in chunk:
+            try:
+                sub = df[t]
+                v = (sub["Close"] * sub["Volume"]).dropna()
+                if len(v) >= 10:
+                    dv[t] = float(v.mean())
+            except Exception:
+                pass
+    ranked = sorted(dv, key=lambda t: -dv[t])
+    print("dollar volume ranked", len(ranked), "keep", keep, flush=True)
+    return ranked[:keep], ranked
+
+
 FUND_KEYS = {
     "trailingPE": "per", "forwardPE": "fwdPer", "trailingEps": "eps", "forwardEps": "fwdEps",
     "priceToBook": "pbr", "pegRatio": "peg", "trailingPegRatio": "peg2", "revenueGrowth": "revGrowth",
@@ -452,15 +504,24 @@ def dividend_stats(fund):
 def daily():
     global TICKERS
     ensure_out("daily")
-    meta = index_members()
-    for t in EXTRA_NAMES:
-        meta.setdefault(t, {"index": ["extra"]})
-    try:  # keep every name from the last universe (held positions must keep their quotes)
+    idx = index_members()  # S&P 500/400/600, Nasdaq-100, Russell 1000: GICS sector tags
+    listed = listed_stocks()
+    top, ranked = top_by_dollar_volume(listed, UNIVERSE_SIZE)
+    within = set(ranked[:int(UNIVERSE_SIZE * 1.5)])
+    try:  # last universe: names still reasonably traded stay (held positions keep their quotes)
         old = json.loads((OUT / "universe.json").read_text()).get("meta", {})
     except Exception:
         old = {}
-    for t, m in old.items():
-        meta.setdefault(t, {k: v for k, v in m.items() if k != "mcap"})
+    pick = set(top) | {t for t, m in idx.items() if "sp500" in m["index"]} | set(EXTRA_NAMES) \
+        | {t for t in old if t in within}
+    meta = {}
+    for t in pick:
+        m = dict(idx.get(t) or {"index": []})
+        if t in EXTRA_NAMES and "extra" not in m["index"]:
+            m["index"] = m["index"] + ["extra"]
+        if not m["index"]:
+            m["index"] = ["listed"]
+        meta[t] = m
     TICKERS = sorted(set(all_tickers()) | set(meta))
     fund = fetch_fundamentals()
     for t in list(meta):

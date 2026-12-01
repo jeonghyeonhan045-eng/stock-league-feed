@@ -17,6 +17,9 @@ def evidence(ctx, t: str, news: dict | None = None, extra: dict | None = None) -
     items = (news or {}).get(t) or []
     if items:
         ev["news"] = [{k: i.get(k) for k in ("title", "publisher", "time", "url")} for i in items[:3]]
+    fund = (getattr(ctx, "fund", None) or {}).get(t)
+    if fund:
+        ev["fundamentals"] = {k: v for k, v in fund.items() if k not in ("error",)}
     if extra:
         ev.update(extra)
     return {"evidence": ev}

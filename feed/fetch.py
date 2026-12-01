@@ -79,6 +79,57 @@ def fetch_fear_greed():
         return {"error": str(e)[:200]}
 
 
+FUND_KEYS = {
+    "trailingPE": "per", "forwardPE": "fwdPer", "trailingEps": "eps", "forwardEps": "fwdEps",
+    "priceToBook": "pbr", "pegRatio": "peg", "trailingPegRatio": "peg2", "revenueGrowth": "revGrowth",
+    "earningsGrowth": "epsGrowth", "earningsQuarterlyGrowth": "epsGrowthQ", "profitMargins": "margin",
+    "operatingMargins": "opMargin", "returnOnEquity": "roe", "freeCashflow": "fcf", "marketCap": "mcap",
+    "debtToEquity": "debtToEq", "dividendYield": "divYield", "targetMeanPrice": "target",
+    "recommendationKey": "rating", "numberOfAnalystOpinions": "analysts", "sector": "sector", "industry": "industry",
+}
+
+
+def fetch_fundamentals():
+    """Valuation, growth, quality and the next/last earnings (EPS estimate vs actual) per stock."""
+    out = {}
+    for t in TICKERS:
+        if t.startswith("^") or "=" in t:
+            continue
+        try:
+            tk = yf.Ticker(t)
+            info = tk.info or {}
+            if info.get("quoteType") == "ETF":
+                continue
+            row = {v: info.get(k) for k, v in FUND_KEYS.items() if info.get(k) is not None}
+            if row.get("fcf") and row.get("mcap"):
+                row["fcfYield"] = round(row["fcf"] / row["mcap"] * 100, 2)
+            try:
+                ed = tk.get_earnings_dates(limit=6)
+                if ed is not None and len(ed):
+                    ed = ed.reset_index()
+                    now = pd.Timestamp.now(tz=ed.iloc[:, 0].dt.tz)
+                    fut = ed[ed.iloc[:, 0] > now]
+                    past = ed[(ed.iloc[:, 0] <= now) & ed["Reported EPS"].notna()]
+                    if len(fut):
+                        r = fut.iloc[-1]
+                        row["nextEarnings"] = r.iloc[0].isoformat()
+                        if pd.notna(r.get("EPS Estimate")):
+                            row["nextEpsEst"] = float(r["EPS Estimate"])
+                    if len(past):
+                        r = past.iloc[0]
+                        row["lastEarnings"] = r.iloc[0].isoformat()
+                        row["lastEpsEst"] = None if pd.isna(r.get("EPS Estimate")) else float(r["EPS Estimate"])
+                        row["lastEpsAct"] = float(r["Reported EPS"])
+                        if pd.notna(r.get("Surprise(%)")):
+                            row["lastSurprisePct"] = float(r["Surprise(%)"])
+            except Exception:
+                pass
+            out[t] = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in row.items()}
+        except Exception as e:
+            out[t] = {"error": str(e)[:120]}
+    return out
+
+
 def write(name, obj):
     OUT.mkdir(exist_ok=True)
     (OUT / name).write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
@@ -176,6 +227,7 @@ def daily():
         if rows:
             news[t] = rows
     write("news.json", {"updated": now_iso(), "news": news})
+    write("fundamentals.json", {"updated": now_iso(), "fundamentals": fetch_fundamentals()})
     write("fear_greed.json", fetch_fear_greed())
     push(f"daily {now_iso()}", "daily")
     print("daily done", closes.shape, len(news), "news tickers")

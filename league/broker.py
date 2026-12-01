@@ -4,11 +4,11 @@ import math
 from dataclasses import dataclass, field
 
 FEE_RATE = 0.001
-LOT = 1e-4  # fractional shares (Korean brokers offer US 소수점 매매), 4 decimals
+LOT = 1.0  # whole shares only (user rule)
 
 
 def floor_lot(x: float) -> float:
-    return math.floor(x / LOT + 1e-6) * LOT if x > 0 else 0.0
+    return float(math.floor(x / LOT + 1e-6) * LOT) if x > 0 else 0.0
 
 
 @dataclass
@@ -194,7 +194,7 @@ class Portfolio:
         budget = self.cash if budget_usd is None else min(budget_usd, self.cash)
         if budget <= 0:
             return 0
-        return floor_lot(budget / (px * (1 + FEE_RATE)) - 2 * LOT)
+        return floor_lot(budget / (px * (1 + FEE_RATE)) - 1e-6)
 
     def target(self, t: str, weight: float, px: float, reason: str, ts="", fx=0.0, tol=0.02) -> Fill | None:
         """Move position in t toward weight of total value. Skips if within tol."""

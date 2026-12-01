@@ -27,6 +27,50 @@ class Ctx:
     vix: float | None = None
     session: str | None = None
     news: dict | None = None  # ticker -> [{title, publisher, time, url}]
+    fund: dict | None = None  # ticker -> fundamentals (per, fwdPer, eps, revGrowth, margin, fcfYield, nextEarnings, ...)
+
+
+def fu(ctx, t):
+    return (ctx.fund or {}).get(t) or {}
+
+
+def earnings_soon(ctx, t, days=2):
+    """True when the next earnings report is within `days` calendar days (binary event risk)."""
+    n = fu(ctx, t).get("nextEarnings")
+    if not n:
+        return False
+    from datetime import date
+    try:
+        y, m, d = map(int, n[:10].split("-")); y2, m2, d2 = map(int, ctx.date[:10].split("-"))
+        return 0 <= (date(y, m, d) - date(y2, m2, d2)).days <= days
+    except ValueError:
+        return False
+
+
+def fund_ok(ctx, t, **need):
+    """Fundamental filter. Missing data never blocks (backtests have no point-in-time fundamentals)."""
+    f_ = fu(ctx, t)
+    if not f_:
+        return True
+    for key, (op, val) in need.items():
+        v = f_.get(key)
+        if v is None:
+            continue
+        if op == "<" and not v < val: return False
+        if op == ">" and not v > val: return False
+    return True
+
+
+def fund_txt(ctx, t):
+    f_ = fu(ctx, t)
+    bits = []
+    if f_.get("fwdPer") is not None: bits.append(f"선행PER {f_['fwdPer']:.1f}")
+    elif f_.get("per") is not None: bits.append(f"PER {f_['per']:.1f}")
+    if f_.get("epsGrowth") is not None: bits.append(f"EPS성장 {f_['epsGrowth']*100:+.0f}%")
+    if f_.get("revGrowth") is not None: bits.append(f"매출성장 {f_['revGrowth']*100:+.0f}%")
+    if f_.get("fcfYield") is not None: bits.append(f"FCF수익률 {f_['fcfYield']:.1f}%")
+    if f_.get("lastSurprisePct") is not None: bits.append(f"직전 실적 EPS 서프라이즈 {f_['lastSurprisePct']:+.1f}%")
+    return (" · " + ", ".join(bits)) if bits else ""
 
 
 def f(x, d=1):
@@ -55,6 +99,9 @@ def _buy_weight(p: Portfolio, t, w, ctx, why, cooldown=True):
     """Buy up to weight w of portfolio value in t (never sells). Skips tickers sold in the last week."""
     if not _ok(ctx, t) or (cooldown and p.cooling(t, ctx.date, COOLDOWN_DAYS)):
         return
+    if p.qty(t) == 0 and earnings_soon(ctx, t):
+        return  # no fresh position into a binary earnings event
+    why = why + fund_txt(ctx, t)
     px = ctx.px[t]
     have = p.qty(t) * px
     want = w * p.value_usd() - have
@@ -95,7 +142,8 @@ def balanced(p, ctx):
         return
     cash_floor = 0.15 if (ctx.fg or 50) > 80 else 0.05
     good = [t for t in uni if ctx.tech[t].get("sma200") and ctx.px[t] > ctx.tech[t]["sma200"] * 1.03
-            and (ctx.tech[t].get("macd_hist") or 0) > 0 and (ctx.tech[t].get("rsi14") or 50) < 75 + _k(p)["rsi_shift"]]
+            and (ctx.tech[t].get("macd_hist") or 0) > 0 and (ctx.tech[t].get("rsi14") or 50) < 75 + _k(p)["rsi_shift"]
+            and fund_ok(ctx, t, margin=(">", 0.08), roe=(">", 0.10))]
     good.sort(key=lambda t: -(ctx.tech[t].get("ret126") or 0))
     pick = good[:10]
     w = (1 - cash_floor) / 10
@@ -121,7 +169,7 @@ def aggressive(p, ctx):
             continue
         s = ctx.tech[t]
         if s.get("sma50") and s.get("sma20") and ctx.px[t] > s["sma20"] * 1.01 and s["sma20"] > s["sma50"] \
-                and 45 < (s.get("rsi14") or 50) < 70 + _k(p)["rsi_shift"] and (s.get("macd_hist") or 0) > 0 and (s.get("ret63") or 0) > 0 \
+                and fund_ok(ctx, t, epsGrowth=(">", 0)) and 45 < (s.get("rsi14") or 50) < 70 + _k(p)["rsi_shift"] and (s.get("macd_hist") or 0) > 0 and (s.get("ret63") or 0) > 0 \
                 and (s.get("bb_upper") is None or ctx.px[t] < s["bb_upper"]):      # not above the upper band
             cands.append(t)
     if (ctx.fg or 50) < 25:
@@ -174,7 +222,7 @@ def value(p, ctx):
         s = ctx.tech[t]
         broken = s.get("sma200") and ctx.px[t] < s["sma200"] * 0.90  # stay clear of the value-trap exit zone
         if (s.get("rsi14") or 50) < 42 + _k(p)["rsi_shift"] and (s.get("off_high252") or 0) < -10 and s.get("sma50") and ctx.px[t] < s["sma50"] \
-                and not broken:
+                and not broken and fund_ok(ctx, t, fwdPer=("<", 18), per=("<", 25), fcfYield=(">", 3), debtToEq=("<", 200)):
             cands.append(t)
     cands.sort(key=lambda t: ctx.tech[t].get("rsi14") or 50)
     if cands:
@@ -229,7 +277,7 @@ def smallcap(p, ctx):
             continue
         s = ctx.tech[t]
         if s.get("sma50") and s.get("sma20") and ctx.px[t] > s["sma20"] > s["sma50"] and (s.get("ret63") or 0) > 0 \
-                and (s.get("rsi14") or 50) < 75 + _k(p)["rsi_shift"]:
+                and (s.get("rsi14") or 50) < 75 + _k(p)["rsi_shift"] and fund_ok(ctx, t, revGrowth=(">", 0.15)):
             good.append(t)
     good.sort(key=lambda t: -(ctx.tech[t].get("ret126") or ctx.tech[t].get("ret63") or 0))
     for t in good[:max(0, 7 - len(p.holdings))]:
@@ -276,6 +324,7 @@ def sector(key):
         good = [t for t in cfg["names"] if _ok(ctx, t) and ctx.tech[t].get("sma50") and ctx.tech[t].get("sma20")
                 and ctx.px[t] > ctx.tech[t]["sma20"] > ctx.tech[t]["sma50"]      # short-term trend confirmed
                 and (ctx.tech[t].get("ret63") or 0) > 0                          # ranking only among real gainers
+                and fund_ok(ctx, t, epsGrowth=(">", -0.2))                       # earnings not collapsing
                 and (ctx.tech[t].get("rsi14") or 50) < 75 + _k(p)["rsi_shift"]]
         good.sort(key=lambda t: -(ctx.tech[t].get("ret63") or 0))
         pick = good[:5]

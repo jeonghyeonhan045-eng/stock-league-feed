@@ -21,12 +21,16 @@ STYLE = {
     "claude": ["SPY", "QQQ", "IEF", "GLD", "XLK", "XLV", "XLF", "XLE", "SMH"],
 }
 
+# Recent large IPOs: quotes, fundamentals and research dossiers are fetched; only the
+# discretionary investors (claude, pure_a, pure_b) may trade them until they have enough history.
+WATCH = ["SPCX", "ANT"]
+
 BENCH = "SPY"
 EXTRA = ["QQQ", "^VIX", "KRW=X"]
 
 
 def all_tickers() -> list[str]:
-    s = {BENCH} | set(EXTRA)
+    s = {BENCH} | set(EXTRA) | set(WATCH)
     for v in STYLE.values():
         s |= set(v)
     for v in SECTORS.values():

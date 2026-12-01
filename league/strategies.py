@@ -343,8 +343,10 @@ def sector(key):
         e = cfg["etf"]
         if p.qty(e) and _ok(ctx, e) and p.weight(e) > 0.33:
             p.target(e, 0.30, ctx.px[e], f"{e} 비중 {p.weight(e)*100:.0f}%로 ETF 한도 30% 초과, 축소", ctx.date, ctx.fx, tol=0.0)
-        if len(pick) < 3 and _ok(ctx, e):
-            _buy_weight(p, e, 0.30, ctx, f"강한 종목 {len(pick)}개뿐, 섹터 ETF {e}로 분산")
+        es = ctx.tech.get(e, {})
+        etf_up = es.get("sma50") and ctx.px.get(e, 0) > es["sma50"]
+        if len(pick) < 3 and _ok(ctx, e) and etf_up:
+            _buy_weight(p, e, 0.30, ctx, f"강한 종목 {len(pick)}개뿐, 섹터 ETF {e}(50일선 ${es['sma50']:.2f} 위)로 분산")
         elif p.qty(e) and len(pick) >= 4:
             _sell_all(p, e, ctx, f"섹터 내 강세 종목 {len(pick)}개로 늘어 ETF→개별주 전환")
         for t in pick:

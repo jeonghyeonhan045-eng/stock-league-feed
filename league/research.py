@@ -267,11 +267,27 @@ def score_all(dossiers: dict):
         sc["total"] = round(st.mean(have)) if len(have) >= 6 else None
         d["scores"] = sc
         d["peers"] = len(g)
-        # 추천도 1-5 stars: 60% total + 40% buy timing; one star off at a likely cycle top
+        # 추천도 rating: 75% total + 25% buy timing (timing spreads wider, so 25% weighs about a third)
         if sc.get("total") is not None and sc.get("entry") is not None:
-            r = 0.6 * sc["total"] + 0.4 * sc["entry"]
-            stars = 5 if r >= 77 else 4 if r >= 72 else 3 if r >= 67 else 2 if r >= 62 else 1
-            d["stars"] = max(1, stars - (1 if d["cyclicalPeak"] else 0))
+            d["rating"] = round(0.75 * sc["total"] + 0.25 * sc["entry"], 1)
+    assign_stars(dossiers)
+
+
+STAR_CUTS = ((0.03, 5), (0.10, 4), (0.30, 3), (0.60, 2))  # top 3% ★5, next 7% ★4, next 20% ★3, next 30% ★2, rest ★1
+STAR_MIN_TOTAL = {5: 65, 4: 60}  # timing alone cannot lift a so-so company to ★4+
+
+
+def assign_stars(dossiers: dict):
+    """Stars by rank across the whole universe, so all five tiers are used every day."""
+    rated = sorted((d for d in dossiers.values() if d.get("rating") is not None), key=lambda d: -d["rating"])
+    n = len(rated)
+    for i, d in enumerate(rated):
+        pct = (i + 1) / n
+        stars = next((s for cut, s in STAR_CUTS if pct <= cut), 1)
+        while stars in STAR_MIN_TOTAL and d["scores"]["total"] < STAR_MIN_TOTAL[stars]:
+            stars -= 1
+        d["stars"] = max(1, stars - (1 if d.get("cyclicalPeak") else 0))
+        d["ratingPct"] = round(pct * 100, 1)
 
 
 def summary_ko(d) -> dict:

@@ -539,11 +539,13 @@ def _raw(path, branch):
 
 def refresh_league_cache():
     LC.mkdir(exist_ok=True)
+    got = set()
     for f in DAILY_FILES:
         b = _raw(f, "daily")
         if b:
             (LC / f).write_bytes(b)
-    if not (LC / "dossiers.json").exists():  # first days: the copy Claude committed to main
+            got.add(f)
+    if "dossiers.json" not in got:  # until the daily branch has its own: the copy Claude committed to main
         b = _raw("data/dossiers.json", "main")
         if b:
             (LC / "dossiers.json").write_bytes(b)

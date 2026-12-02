@@ -1,5 +1,6 @@
 """Alpaca market data (free plan: real-time IEX trades/quotes, news). Used only when the
 ALPACA_KEY / ALPACA_SECRET repository secrets exist; otherwise the feed stays on Yahoo."""
+import re
 import datetime as dt
 import os
 
@@ -8,6 +9,16 @@ import requests
 BASE = "https://data.alpaca.markets"
 KEY, SECRET = os.environ.get("ALPACA_KEY"), os.environ.get("ALPACA_SECRET")
 FEED = os.environ.get("ALPACA_FEED", "iex")  # "sip" needs a paid plan
+
+
+def _parse_ts(t: str) -> dt.datetime:
+    """RFC 3339 with any number of fraction digits (Alpaca sends 0-9, e.g. .42776Z)."""
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$", t)
+    if not m:
+        return dt.datetime.fromisoformat(t)
+    frac = (m.group(2) or "")[:6].ljust(6, "0")
+    tz = m.group(3) or "Z"
+    return dt.datetime.fromisoformat(f"{m.group(1)}.{frac}" + ("+00:00" if tz == "Z" else tz))
 
 
 def enabled():
@@ -36,7 +47,7 @@ def snapshots(symbols, session_label):
             tr = (s or {}).get("latestTrade") or {}
             if not tr.get("p") or not tr.get("t"):
                 continue
-            ts = dt.datetime.fromisoformat(tr["t"].replace("Z", "+00:00")[:26] + "+00:00" if "." in tr["t"] else tr["t"].replace("Z", "+00:00"))
+            ts = _parse_ts(tr["t"])
             t = sym.replace(".", "-")
             out[t] = {"px": round(float(tr["p"]), 4), "time": ts.astimezone(dt.timezone.utc).isoformat(),
                       "session": session_label(ts), "src": "alpaca"}

@@ -49,6 +49,7 @@ def dossier(t, f: dict, r: dict, close: pd.Series | None, vol: pd.Series | None)
     # valuation
     d["valuation"] = {k: f.get(k) for k in ("per", "fwdPer", "peg2", "pbr", "fcfYield", "divYield") if f.get(k) is not None}
     # latest-year growth and last surprise from the daily fundamentals: used when the deep history is missing
+    d["scale"] = {"mcap": f.get("mcap"), "debtToEq": f.get("debtToEq"), "revGrowth": f.get("revGrowth")}
     d["fundGrowth"] = {"rev": None if f.get("revGrowth") is None else round(f["revGrowth"] * 100, 1),
                        "eps": None if f.get("epsGrowth") is None else round(f["epsGrowth"] * 100, 1),
                        "surprise": f.get("lastSurprisePct")}
@@ -145,6 +146,41 @@ def entry_score(d) -> tuple[int | None, list[str]]:
     return max(0, min(100, round(sc))), why
 
 
+CYCLICAL = ("marine shipping", "oil & gas", "steel", "copper", "aluminum", "coal", "gold", "silver",
+             "other industrial metals", "agricultural inputs", "chemicals", "semiconductor memory",
+             "oil and gas", "trucking", "airlines")
+
+
+def stability_score(d) -> tuple[int | None, list[str]]:
+    """Size and steadiness, absolute: market cap (log scale), 20-day volatility, debt. Small companies
+    make extreme growth and valuation numbers easily, so they need this counterweight."""
+    sc_, why = [], []
+    mc = (d.get("scale") or {}).get("mcap")
+    if mc:
+        import math
+        sc_.append(max(0, min(100, 20 + 30 * math.log10(mc / 1e9))))
+        why.append(f"시총 ${mc/1e9:,.1f}B")
+    v = (d.get("price") or {}).get("vol20")
+    if v:
+        sc_.append(max(0, min(100, 110 - v)))
+        why.append(f"변동성 연 {v:.0f}%")
+    de = (d.get("scale") or {}).get("debtToEq")
+    if de is not None:
+        sc_.append(85 if de < 50 else 65 if de < 150 else 35)
+        why.append(f"부채비율 {de:.0f}%")
+    return (round(sum(sc_) / len(sc_)) if sc_ else None), why
+
+
+def cyclical_peak(d) -> bool:
+    """A cyclical industry whose revenue jumped 60%+ in a year: earnings are likely near a cycle top,
+    when low P/Es and huge growth numbers are least reliable."""
+    ind = (d.get("industry") or "").lower()
+    rg = (d.get("scale") or {}).get("revGrowth")
+    if rg is None:
+        return False
+    return (any(k in ind for k in CYCLICAL) and rg > 0.6) or ("semiconductor" in ind and rg > 1.5)
+
+
 def score_all(dossiers: dict):
     """Sector-relative 0-100 scores; with fewer than 5 peers, rank against the whole universe."""
     by_sector = {}
@@ -193,11 +229,32 @@ def score_all(dossiers: dict):
             # (a one-off revenue jump, a single big surprise) cannot make a 100 on its own
             sc[name] = round(50 + (st.mean(parts) - 50) * len(parts) / len(ms)) if parts else None
         sc["entry"], d["entryWhy"] = entry_score(d)
+        sc["stability"], d["stabilityWhy"] = stability_score(d)
+        d["cyclicalPeak"] = cyclical_peak(d)
+        if d["cyclicalPeak"]:  # halve how far growth and value sit from neutral
+            for k in ("growth", "value"):
+                if sc.get(k) is not None:
+                    sc[k] = round(50 + (sc[k] - 50) * 0.5)
+        # smaller companies swing to extreme growth / valuation / surprise numbers more easily:
+        # trust those parts less ($1B: 60%, $10B: 80%, $100B+: 100% of their distance from 50)
+        mc = (d.get("scale") or {}).get("mcap")
+        if mc:
+            import math
+            k_ = max(0.6, min(1.0, 0.6 + 0.2 * math.log10(max(mc, 1e9) / 1e9)))
+            d["sizeTrust"] = round(k_, 2)
+            for k in ("growth", "value", "earnings"):
+                if sc.get(k) is not None:
+                    sc[k] = round(50 + (sc[k] - 50) * k_)
         have = [v for v in sc.values() if v is not None]
         # a total needs at least 4 of the 5 parts, so one strong part cannot carry a half-empty score
-        sc["total"] = round(st.mean(have)) if len(have) >= 5 else None
+        sc["total"] = round(st.mean(have)) if len(have) >= 6 else None
         d["scores"] = sc
         d["peers"] = len(g)
+        # 추천도 1-5 stars: 60% total + 40% buy timing; one star off at a likely cycle top
+        if sc.get("total") is not None and sc.get("entry") is not None:
+            r = 0.6 * sc["total"] + 0.4 * sc["entry"]
+            stars = 5 if r >= 77 else 4 if r >= 72 else 3 if r >= 67 else 2 if r >= 62 else 1
+            d["stars"] = max(1, stars - (1 if d["cyclicalPeak"] else 0))
 
 
 def summary_ko(d) -> dict:
@@ -233,6 +290,12 @@ def summary_ko(d) -> dict:
         lines.append(f"다음 실적 발표 {d['nextEarnings'][:10]}" + (f", EPS 예상 {d['nextEpsEst']}" if d.get("nextEpsEst") is not None else ""))
     if p:
         lines.append(f"주가: {p.get('trend')}, 52주 고점 대비 {p.get('off_high252', 0):.0f}%, RSI {p.get('rsi14', 0):.0f}")
+    if (d.get("scores") or {}).get("stability") is not None:
+        lines.append(f"규모·안정성 {d['scores']['stability']}점: " + ", ".join(d.get("stabilityWhy") or []))
+    if d.get("sizeTrust") is not None and d["sizeTrust"] < 0.95:
+        lines.append(f"중소형주 보정: 성장·밸류·실적 점수를 {round((1-d['sizeTrust'])*100)}% 덜 반영(작은 회사일수록 숫자가 극단적으로 나오기 쉬움)")
+    if d.get("cyclicalPeak"):
+        lines.append("경기순환 업종에서 매출이 1년에 60% 넘게 늘어 업황 정점일 수 있음: 성장·밸류 점수를 절반으로 낮춤")
     if (d.get("scores") or {}).get("entry") is not None:
         lines.append(f"지금 매수 타이밍 {d['scores']['entry']}점: " + ", ".join(d.get("entryWhy") or []))
     # strengths / risks

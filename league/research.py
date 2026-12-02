@@ -262,19 +262,56 @@ def score_all(dossiers: dict):
             for k in ("growth", "value", "earnings"):
                 if sc.get(k) is not None:
                     sc[k] = round(50 + (sc[k] - 50) * k_)
-        have = [v for v in sc.values() if v is not None]
-        # a total needs at least 4 of the 5 parts, so one strong part cannot carry a half-empty score
-        sc["total"] = round(st.mean(have)) if len(have) >= 6 else None
         d["scores"] = sc
         d["peers"] = len(g)
-        # 추천도 rating: 75% total + 25% buy timing (timing spreads wider, so 25% weighs about a third)
-        if sc.get("total") is not None and sc.get("entry") is not None:
-            d["rating"] = round(0.75 * sc["total"] + 0.25 * sc["entry"], 1)
+    combine_scores(dossiers)
     assign_stars(dossiers)
 
 
+# 총점 = the company score. Weights chosen 2026-12-03 after checking what really drove the old equal-weight
+# total: momentum (widest spread, IC ~0.01 over 6 years) decided ~32% of it and value only ~3%.
+# Each part is standardised across the universe first. Quality, stability and momentum overlap
+# (corr 0.4-0.5), so their nominal weights are set lower to land the actual shares of the total at
+# growth 20 / value 20 / quality 20 / earnings 15 / stability 15 / momentum 10 (checked 2026-12-03).
+# Buy timing (entry) is not in the total; it joins only in the star rating, at 25%.
+TOTAL_W = {"growth": .23, "value": .23, "quality": .14, "earnings": .14, "stability": .14, "momentum": .12}
+RATING_W = (.75, .25)  # total, entry
+
+
+def _z(dossiers, key):
+    vals = [(d.get("scores") or {}).get(key) for d in dossiers.values()]
+    vals = [v for v in vals if v is not None]
+    if len(vals) < 20:
+        return 50.0, 1.0
+    return st.mean(vals), (st.pstdev(vals) or 1.0)
+
+
+def combine_scores(dossiers: dict):
+    zs = {k: _z(dossiers, k) for k in list(TOTAL_W) + ["entry"]}
+    raw = {}
+    for t, d in dossiers.items():
+        sc = d["scores"]
+        have = {k: (sc[k] - zs[k][0]) / zs[k][1] for k in TOTAL_W if sc.get(k) is not None}
+        # at least 5 of the 6 parts, so one strong part cannot carry a half-empty score
+        if len(have) >= 5:
+            w = sum(TOTAL_W[k] for k in have)
+            raw[t] = sum(TOTAL_W[k] * v for k, v in have.items()) / w
+    if len(raw) >= 20:
+        m, s_ = st.mean(raw.values()), (st.pstdev(raw.values()) or 1.0)
+    else:
+        m, s_ = 0.0, 1.0
+    for t, d in dossiers.items():
+        sc = d["scores"]
+        zt = (raw[t] - m) / s_ if t in raw else None
+        sc["total"] = None if zt is None else max(0, min(100, round(50 + 15 * zt)))  # mean 50, sd 15
+        d.pop("rating", None)
+        if zt is not None and sc.get("entry") is not None:
+            ze = (sc["entry"] - zs["entry"][0]) / zs["entry"][1]
+            d["rating"] = round(RATING_W[0] * zt + RATING_W[1] * ze, 3)
+
+
 STAR_CUTS = ((0.03, 5), (0.10, 4), (0.30, 3), (0.60, 2))  # top 3% ★5, next 7% ★4, next 20% ★3, next 30% ★2, rest ★1
-STAR_MIN_TOTAL = {5: 65, 4: 60}  # timing alone cannot lift a so-so company to ★4+
+STAR_MIN_TOTAL = {5: 62, 4: 56}  # total is mean 50 / sd 15: ★5 needs about the top 20%, ★4 the top 35%  # timing alone cannot lift a so-so company to ★4+
 
 
 def assign_stars(dossiers: dict):

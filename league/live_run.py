@@ -105,7 +105,7 @@ ctx = Ctx(today, len(days) - 1, px, tech, fg, fx, vix=vix, session=session, news
 ctx.ext_used = {t_["pid"] for t_ in state["trades"] if t_.get("side") in ("BUY", "SELL")
                 and (now - datetime.fromisoformat(t_["ts"])).total_seconds() < 3600}
 ctx.research = {t: {"stars": d.get("stars"), "total": (d.get("scores") or {}).get("total"),
-                    "entry": (d.get("scores") or {}).get("entry"), "cycle": d.get("cycle")} for t, d in dos.items()}
+                    "entry": (d.get("scores") or {}).get("entry"), "cycle": d.get("cycle"), "rating": d.get("rating")} for t, d in dos.items()}
 
 NEW_PF = {"stars": {"name": "별점형", "style": "리서치 추천도 ★4개 이상 모으기", "group": "style", "color": "#e6a700", "order": 6.6,
                     "thesis": "섹터와 상관없이 종목 리서치의 추천도(총점 60% + 지금 매수 타이밍 40%, 업황 감점 반영)가 ★4개 이상인 회사를 10개 안팎, 종목당 약 10%로 모아. 별이 2개 이하로 떨어지거나 평단 대비 손절선(변동성 반영 약 -12%)을 깨면 팔아. 실적 발표 2일 전에는 새로 사지 않아. 2026-12-02에 합류해서 수익률은 이 날부터 넣은 원금 기준이야."},

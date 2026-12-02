@@ -475,7 +475,7 @@ def stars(p, ctx):
             _sell_all(p, t, ctx, f"평단 ${p.holdings[t].avg:.2f} 대비 {f((ctx.px[t]/p.holdings[t].avg-1)*100)}% 손절")
     cand = [t for t, r in rs.items() if (r.get("stars") or 0) >= 4 and not p.qty(t) and _ok(ctx, t)
             and not p.cooling(t, ctx.date) and not earnings_soon(ctx, t)]
-    cand.sort(key=lambda t: -(rs[t].get("total") or 0) - 0.5 * (rs[t].get("entry") or 0))
+    cand.sort(key=lambda t: -(rs[t].get("rating") if rs[t].get("rating") is not None else -9))
     for t in cand[:max(0, 10 - len(p.holdings))]:
         r = rs[t]; s = ctx.tech.get(t, {})
         _buy_weight(p, t, 0.10, ctx, f"리서치 추천도 ★{r['stars']}개: 총점 {r.get('total')}, 매수 타이밍 {r.get('entry')}"

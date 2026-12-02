@@ -89,10 +89,12 @@ def fetch_quotes(n=0):
         else:
             for i in range(0, len(miss), 150):
                 _quotes_chunk(miss[i:i + 150], yq, {})
-        for t in miss:
-            if t in yq:
-                quotes[t] = {**yq[t], "src": "yahoo"}
-        print("alpaca", sum(1 for v in quotes.values() if v.get("src") == "alpaca"), "yahoo", len(miss), flush=True)
+        for t, y in yq.items():
+            # IEX (free plan) sees few extended-hours trades: keep whichever price is more recent
+            if t not in quotes or y.get("time", "") > quotes[t].get("time", ""):
+                quotes[t] = {**y, "src": "yahoo"}
+        print("alpaca", sum(1 for v in quotes.values() if v.get("src") == "alpaca"),
+              "yahoo", sum(1 for v in quotes.values() if v.get("src") == "yahoo"), flush=True)
         return quotes, _LAST_BARS
     return fetch_quotes_yahoo()
 

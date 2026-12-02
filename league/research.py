@@ -171,14 +171,28 @@ def stability_score(d) -> tuple[int | None, list[str]]:
     return (round(sum(sc_) / len(sc_)) if sc_ else None), why
 
 
-def cyclical_peak(d) -> bool:
-    """A cyclical industry whose revenue jumped 60%+ in a year: earnings are likely near a cycle top,
-    when low P/Es and huge growth numbers are least reliable."""
+# industries enjoying unusually good conditions right now, with the reason (reviewed by hand)
+CYCLE_WATCH = {
+    "property & casualty": "2025~2026년 허리케인 피해가 적고 보험료가 크게 올라 손해율이 이례적으로 낮은 시기",
+    "insurance - property": "2025~2026년 허리케인 피해가 적고 보험료가 크게 올라 손해율이 이례적으로 낮은 시기",
+    "reinsurance": "대형 재해가 적었던 시기라 재보험 이익이 이례적으로 높음",
+}
+
+
+def cycle_level(d) -> tuple[int, str]:
+    """0: none. 1: good industry conditions (mild haircut). 2: likely cycle top, an extreme boom like a
+    memory-chip or tanker-rate spike (strong haircut and one star off)."""
     ind = (d.get("industry") or "").lower()
     rg = (d.get("scale") or {}).get("revGrowth")
-    if rg is None:
-        return False
-    return (any(k in ind for k in CYCLICAL) and rg > 0.6) or ("semiconductor" in ind and rg > 1.5)
+    cyc = any(k in ind for k in CYCLICAL)
+    if rg is not None and ((cyc and rg > 0.6) or ("semiconductor" in ind and rg > 1.5)):
+        return 2, f"경기순환 업종에서 매출이 1년에 {rg*100:.0f}% 늘어 업황 정점 가능성이 큼"
+    for k, why in CYCLE_WATCH.items():
+        if k in ind:
+            return 1, why
+    if cyc and rg is not None and rg > 0.25:
+        return 1, f"경기순환 업종 호황기(매출 +{rg*100:.0f}%)"
+    return 0, ""
 
 
 def score_all(dossiers: dict):
@@ -230,11 +244,13 @@ def score_all(dossiers: dict):
             sc[name] = round(50 + (st.mean(parts) - 50) * len(parts) / len(ms)) if parts else None
         sc["entry"], d["entryWhy"] = entry_score(d)
         sc["stability"], d["stabilityWhy"] = stability_score(d)
-        d["cyclicalPeak"] = cyclical_peak(d)
-        if d["cyclicalPeak"]:  # halve how far growth and value sit from neutral
-            for k in ("growth", "value"):
-                if sc.get(k) is not None:
-                    sc[k] = round(50 + (sc[k] - 50) * 0.5)
+        d["cycle"], d["cycleWhy"] = cycle_level(d)
+        d["cyclicalPeak"] = d["cycle"] == 2
+        # good times inflate growth, cheapness and profitability: trust them less
+        cut = {1: {"growth": .75, "value": .75, "quality": .75}, 2: {"growth": .5, "value": .5, "quality": .75}}.get(d["cycle"], {})
+        for k, f_ in cut.items():
+            if sc.get(k) is not None:
+                sc[k] = round(50 + (sc[k] - 50) * f_)
         # smaller companies swing to extreme growth / valuation / surprise numbers more easily:
         # trust those parts less ($1B: 60%, $10B: 80%, $100B+: 100% of their distance from 50)
         mc = (d.get("scale") or {}).get("mcap")
@@ -294,8 +310,10 @@ def summary_ko(d) -> dict:
         lines.append(f"규모·안정성 {d['scores']['stability']}점: " + ", ".join(d.get("stabilityWhy") or []))
     if d.get("sizeTrust") is not None and d["sizeTrust"] < 0.95:
         lines.append(f"중소형주 보정: 성장·밸류·실적 점수를 {round((1-d['sizeTrust'])*100)}% 덜 반영(작은 회사일수록 숫자가 극단적으로 나오기 쉬움)")
-    if d.get("cyclicalPeak"):
-        lines.append("경기순환 업종에서 매출이 1년에 60% 넘게 늘어 업황 정점일 수 있음: 성장·밸류 점수를 절반으로 낮춤")
+    if d.get("cycle") == 2:
+        lines.append(f"업황 정점 의심: {d['cycleWhy']} → 성장·밸류 점수 절반, 퀄리티 25% 덜 반영, 추천도 별 1개 감점")
+    elif d.get("cycle") == 1:
+        lines.append(f"업황 호황 감안: {d['cycleWhy']} → 성장·밸류·퀄리티 점수를 25% 덜 반영")
     if (d.get("scores") or {}).get("entry") is not None:
         lines.append(f"지금 매수 타이밍 {d['scores']['entry']}점: " + ", ".join(d.get("entryWhy") or []))
     # strengths / risks

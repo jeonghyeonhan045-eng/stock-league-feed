@@ -24,6 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from league.universe import all_tickers, EXTRA_NAMES, YF_TO_GICS, build_pools  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
+import alpaca  # noqa: E402  (feed/alpaca.py)
+import extras  # noqa: E402  (feed/extras.py)
 
 OUT = Path("out")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36"}
@@ -69,7 +71,33 @@ def _quotes_chunk(tks, quotes, bars):
         bars[t] = [[i.astimezone(dt.timezone.utc).strftime("%H:%M"), round(float(v), 4)] for i, v in c.items()]
 
 
-def fetch_quotes():
+_LAST_BARS = {}
+
+
+def fetch_quotes(n=0):
+    """With Alpaca keys: every quote from Alpaca's real-time snapshots, Yahoo only for names Alpaca
+    lacks, and 5-minute bars from Yahoo every 5th loop. Without keys: Yahoo for everything.
+    """
+    global _LAST_BARS
+    if alpaca.enabled():
+        quotes = alpaca.snapshots(TICKERS, session_label)
+        miss = [t for t in TICKERS if t not in quotes and not t.startswith("^") and "=" not in t]
+        yq, yb = {}, {}
+        if n % 5 == 0 or not _LAST_BARS:
+            yq, yb = fetch_quotes_yahoo()
+            _LAST_BARS = yb
+        else:
+            for i in range(0, len(miss), 150):
+                _quotes_chunk(miss[i:i + 150], yq, {})
+        for t in miss:
+            if t in yq:
+                quotes[t] = {**yq[t], "src": "yahoo"}
+        print("alpaca", sum(1 for v in quotes.values() if v.get("src") == "alpaca"), "yahoo", len(miss), flush=True)
+        return quotes, _LAST_BARS
+    return fetch_quotes_yahoo()
+
+
+def fetch_quotes_yahoo():
     """Core names first (benchmarks, held positions), then the rest in chunks of 300; whatever came
     back empty is asked for once more. One huge request made Yahoo drop random names (even SPY)."""
     quotes, bars = {}, {}
@@ -499,7 +527,7 @@ def loop(minutes, every):
     while time.time() < end:
         t0 = time.time()
         try:
-            q, b = fetch_quotes()
+            q, b = fetch_quotes(n)
             write("quotes.json", {"updated": now_iso(), "quotes": q})
             write("bars5m.json", {"updated": now_iso(), "bars": b})
             macro_update(fetch_fear_greed() if n % 15 == 0 else None)
@@ -628,7 +656,22 @@ def daily():
 
     with ThreadPoolExecutor(8) as ex:
         list(ex.map(one_news, [t for t in TICKERS if not (t.startswith("^") or "=" in t)]))
+    if alpaca.enabled():  # Benzinga headlines from Alpaca first, Yahoo's after them
+        try:
+            an = alpaca.news(TICKERS)
+            for t, rows in an.items():
+                seen = {r["title"] for r in rows}
+                news[t] = (rows + [r for r in news.get(t, []) if r.get("title") not in seen])[:10]
+            print("alpaca news for", len(an), "tickers", flush=True)
+        except Exception as e:
+            print("alpaca news failed", e, flush=True)
     write("news.json", {"updated": now_iso(), "news": news})
+    fr = extras.fred()
+    if fr:
+        write("fred.json", {"updated": now_iso(), "fred": fr})
+    ec = extras.finnhub_earnings(TICKERS)
+    if ec is not None:
+        write("earnings_calendar.json", {"updated": now_iso(), "earnings": ec})
     write("fundamentals.json", {"updated": now_iso(), "fundamentals": fund})
     write("research.json", {"updated": now_iso(), "research": fetch_research(stocks)})
     write("fear_greed.json", fetch_fear_greed())

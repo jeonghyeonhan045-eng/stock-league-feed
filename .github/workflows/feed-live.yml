@@ -26,4 +26,8 @@ jobs:
       - name: loop
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+          FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
+          FRED_KEY: ${{ secrets.FRED_KEY }}
         run: python feed/fetch.py loop --minutes ${{ github.event.inputs.minutes || '340' }} --every 60

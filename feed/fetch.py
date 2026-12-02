@@ -683,12 +683,23 @@ def daily():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["loop", "daily", "once"])
+    ap.add_argument("mode", choices=["loop", "daily", "once", "extras"])
     ap.add_argument("--minutes", type=int, default=350)
     ap.add_argument("--every", type=int, default=60)
     a = ap.parse_args()
     if a.mode == "daily":
         daily()
+    elif a.mode == "extras":  # quick check of FRED / Finnhub keys, pushed to the daily branch
+        ensure_out("daily")
+        fr = extras.fred()
+        print("fred", fr, flush=True)
+        if fr:
+            write("fred.json", {"updated": now_iso(), "fred": fr})
+        ec = extras.finnhub_earnings(all_tickers())
+        print("finnhub earnings", None if ec is None else len(ec), flush=True)
+        if ec is not None:
+            write("earnings_calendar.json", {"updated": now_iso(), "earnings": ec})
+        push(f"extras {now_iso()}", "daily")
     elif a.mode == "once":
         loop(0.01, 1)
     else:

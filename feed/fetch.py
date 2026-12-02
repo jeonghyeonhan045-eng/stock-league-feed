@@ -72,6 +72,7 @@ def _quotes_chunk(tks, quotes, bars):
 
 
 _LAST_BARS = {}
+_LAST_YQ = {}
 
 
 def fetch_quotes(n=0):
@@ -82,13 +83,14 @@ def fetch_quotes(n=0):
     if alpaca.enabled():
         quotes = alpaca.snapshots(TICKERS, session_label)
         miss = [t for t in TICKERS if t not in quotes and not t.startswith("^") and "=" not in t]
-        yq, yb = {}, {}
+        global _LAST_YQ
+        yq = {}
         if n % 5 == 0 or not _LAST_BARS:
-            yq, yb = fetch_quotes_yahoo()
-            _LAST_BARS = yb
+            _LAST_YQ, _LAST_BARS = fetch_quotes_yahoo()
         else:
             for i in range(0, len(miss), 150):
                 _quotes_chunk(miss[i:i + 150], yq, {})
+        yq = {**_LAST_YQ, **yq}  # Yahoo's last pass (extended hours) stays in play between its refreshes
         for t, y in yq.items():
             # IEX (free plan) sees few extended-hours trades: keep whichever price is more recent
             if t not in quotes or y.get("time", "") > quotes[t].get("time", ""):

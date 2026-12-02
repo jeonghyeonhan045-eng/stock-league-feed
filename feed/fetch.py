@@ -523,6 +523,75 @@ def refresh_universe():
     print("tickers", len(TICKERS), flush=True)
 
 
+# ---- League step in the loop (rule-based investors, every 5 minutes) --------------------------------
+LC = Path("lc")
+_LC_AT = [0.0]
+_STEPS = [0]
+RAW = "https://raw.githubusercontent.com/{repo}/{branch}/{path}"
+DAILY_FILES = ["universe.json", "fundamentals.json", "news.json", "dividends.json", "fred.json",
+               "earnings_calendar.json", "dossiers.json", "fear_greed.json"]
+
+
+def _raw(path, branch):
+    r = requests.get(RAW.format(repo=os.environ.get("GITHUB_REPOSITORY"), branch=branch, path=path), timeout=60)
+    return r.content if r.ok else None
+
+
+def refresh_league_cache():
+    LC.mkdir(exist_ok=True)
+    for f in DAILY_FILES:
+        b = _raw(f, "daily")
+        if b:
+            (LC / f).write_bytes(b)
+    for f in ("history.csv", "volume.csv"):
+        b = _raw(f + ".gz", "daily")
+        if b:
+            (LC / f).write_bytes(gzip.decompress(b))
+    _LC_AT[0] = time.time()
+    print("league cache refreshed", flush=True)
+
+
+def _gh_put(path, content: bytes, branch, msg):
+    import base64
+    api = f"https://api.github.com/repos/{os.environ.get('GITHUB_REPOSITORY')}/contents/{path}"
+    h = {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}", "Accept": "application/vnd.github+json"}
+    sha = (requests.get(api, params={"ref": branch}, headers=h, timeout=30).json() or {}).get("sha")
+    body = {"message": msg, "content": base64.b64encode(content).decode(), "branch": branch}
+    if sha:
+        body["sha"] = sha
+    r = requests.put(api, json=body, headers=h, timeout=60)
+    return r.status_code
+
+
+def league_step():
+    """One public league step. The state lives in out/league.json (pushed with the quotes) and is backed
+    up to the `league` branch every hour. If it is missing, it is restored from that backup; if that is
+    missing too, the step does nothing (it never starts a fresh league on its own)."""
+    if session_label(dt.datetime.now(dt.timezone.utc)) == "closed":
+        return
+    st = OUT / "league.json"
+    if not st.exists():
+        b = _raw("league.json", "league")
+        if not b:
+            print("league: no state, skipped", flush=True)
+            return
+        st.write_bytes(b)
+    if time.time() - _LC_AT[0] > 3600 or not (LC / "history.csv").exists():
+        refresh_league_cache()
+    for f in ("quotes.json", "bars5m.json", "macro.json"):
+        if (OUT / f).exists():
+            (LC / f).write_bytes((OUT / f).read_bytes())
+    r = subprocess.run([sys.executable, "-m", "league.live_run", "--state", str(st), "--feed", str(LC),
+                        "--research", str(LC / "dossiers.json"), "--companies", "data/companies.json",
+                        "--pids", "public", "--commit"], capture_output=True, text=True, timeout=280)
+    out = (r.stdout or "").strip().splitlines()
+    print("league:", " | ".join(x for x in out if x.startswith(("trades", "COMMITTED", "NO FRESH", "session", "deposit", "dividends")))[:300],
+          ("ERR " + r.stderr[-400:]) if r.returncode else "", flush=True)
+    _STEPS[0] += 1
+    if _STEPS[0] % 12 == 1 and st.exists():
+        print("league backup", _gh_put("league.json", st.read_bytes(), "league", f"league backup {now_iso()}"), flush=True)
+
+
 def loop(minutes, every):
     refresh_universe()
     ensure_out()
@@ -539,6 +608,11 @@ def loop(minutes, every):
             print(now_iso(), len(q), "quotes", flush=True)
         except Exception as e:
             print("loop error:", e, flush=True)
+        if n % 5 == 2:
+            try:
+                league_step()
+            except Exception as e:
+                print("league step error:", e, flush=True)
         n += 1
         if n % 60 == 0:
             refresh_universe()
@@ -677,7 +751,15 @@ def daily():
     if ec is not None:
         write("earnings_calendar.json", {"updated": now_iso(), "earnings": ec})
     write("fundamentals.json", {"updated": now_iso(), "fundamentals": fund})
-    write("research.json", {"updated": now_iso(), "research": fetch_research(stocks)})
+    res = fetch_research(stocks)
+    write("research.json", {"updated": now_iso(), "research": res})
+    try:  # the scored dossiers the live league step uses (stars, company analysis)
+        from league.research import build, slim
+        dos = build(fund, res, closes, vols)
+        write("dossiers.json", {"updated": now_iso(), "dossiers": {t: slim(d) for t, d in dos.items()}})
+        print("dossiers", len(dos), flush=True)
+    except Exception as e:
+        print("dossier build failed", e, flush=True)
     write("fear_greed.json", fetch_fear_greed())
     push(f"daily {now_iso()}", "daily")
     print("daily done", closes.shape, len(news), "news tickers")

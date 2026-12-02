@@ -616,7 +616,8 @@ def _with_trim(pid, fn):
     def run(p, ctx):
         from .explain import evidence
         p.evidence_fn = lambda t: evidence(ctx, t, ctx.news)
-        p.budget = 1 if ctx.session in EXTENDED else None  # extended hours: one order per investor per run
+        # extended hours: at most one order per investor per hour (the live step runs every few minutes)
+        p.budget = (0 if p.pid in (getattr(ctx, 'ext_used', None) or ()) else 1) if ctx.session in EXTENDED else None
         fn(p, ctx)
         if cap is None or ctx.day % 5:
             p.budget = None

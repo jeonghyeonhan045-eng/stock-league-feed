@@ -352,3 +352,12 @@ def build(fund: dict, res: dict, hist: pd.DataFrame, vols: pd.DataFrame | None =
     for d in out.values():
         d["summary"] = summary_ko(d)
     return out
+
+
+def slim(d):
+    """What the page and the trade cards use; keeps the published file small enough for a phone."""
+    d = {k: v for k, v in d.items() if k not in ("annual", "growthEst", "epsTrend", "ups", "downs", "entryWhy", "fundGrowth", "stabilityWhy", "scale")}
+    d["quarters"] = [{k: x.get(k) for k in ("q", "revenue", "revYoY", "opMargin", "netMargin")} for x in (d.get("quarters") or [])[-5:]]
+    d["epsHistory"] = (d.get("epsHistory") or [])[:6]
+    d["ratingChanges"] = [{k: r.get(k) for k in ("date", "firm", "from", "to", "target")} for r in (d.get("ratingChanges") or [])[:3]]
+    return d

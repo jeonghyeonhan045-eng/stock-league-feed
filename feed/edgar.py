@@ -18,8 +18,19 @@ from pathlib import Path
 
 import requests
 
-UA = {"User-Agent": "stock-league-feed research (github.com/jeonghyeonhan045-eng/stock-league-feed; feed@users.noreply.github.com)",
-      "Accept-Encoding": "gzip, deflate"}
+UA = {"User-Agent": "StockLeagueFeed jeonghyeonhan045@users.noreply.github.com", "Accept-Encoding": "gzip, deflate"}
+
+
+def _json(url):
+    for attempt in range(4):
+        r = requests.get(url, headers=UA, timeout=60)
+        if r.ok:
+            return r.json()
+        print("HTTP", r.status_code, url, r.text[:200].replace("\n", " "), flush=True)
+        if r.status_code == 404:
+            return None
+        time.sleep(5 * (attempt + 1))
+    r.raise_for_status()
 OUT = Path("edgar_out")
 
 # name -> candidate us-gaap / ifrs-full tags, first that exists wins per period
@@ -97,7 +108,7 @@ def main():
     uni = requests.get(f"https://raw.githubusercontent.com/{repo}/daily/universe.json", timeout=60).json()
     tickers = uni.get("tickers") or list((uni.get("meta") or {}).keys())
     cikmap = {v["ticker"].upper(): int(v["cik_str"]) for v in
-              requests.get("https://www.sec.gov/files/company_tickers.json", headers=UA, timeout=60).json().values()}
+              _json("https://www.sec.gov/files/company_tickers.json").values()}
     out, miss, fail = {}, [], []
     t0 = time.time()
     for i, t in enumerate(tickers):
@@ -107,12 +118,11 @@ def main():
             continue
         for attempt in range(3):
             try:
-                r = requests.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json", headers=UA, timeout=60)
-                if r.status_code == 404:
+                j = _json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")
+                if j is None:
                     fail.append(t)
                     break
-                r.raise_for_status()
-                f = extract(r.json())
+                f = extract(j)
                 if f:
                     out[t] = {"cik": cik, "facts": f}
                 break

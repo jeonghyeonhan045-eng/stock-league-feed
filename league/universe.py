@@ -39,11 +39,14 @@ def all_tickers() -> list[str]:
         s |= set(v)
     for v in SECTORS.values():
         s |= set(v["names"]) | {v["etf"]}
+    from .strategies import ADJACENT
+    for v in ADJACENT.values():
+        s |= set(v)
     return sorted(s)
 
 
 DISCRETIONARY = ["pure_a", "pure_b"]  # live-only, skipped in rule backtests
-ROSTER = (DISCRETIONARY + ["balanced", "aggressive", "defensive", "value", "contrarian", "smallcap", "dividend", "claude"]
+ROSTER = (DISCRETIONARY + ["balanced", "aggressive", "defensive", "value", "contrarian", "smallcap", "dividend", "stars", "claude"]
           + list(SECTORS) + ["spy", "me", "clone_hold", "clone_swing", "clone_reset"])
 
 

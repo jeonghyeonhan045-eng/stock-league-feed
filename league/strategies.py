@@ -29,6 +29,7 @@ class Ctx:
     news: dict | None = None  # ticker -> [{title, publisher, time, url}]
     live: set | None = None   # tickers with a price from the current session (extended hours: only these trade)
     fund: dict | None = None  # ticker -> fundamentals (per, fwdPer, eps, revGrowth, margin, fcfYield, nextEarnings, ...)
+    research: dict | None = None  # ticker -> {stars, total, entry, cycle} from the research dossiers (live runs only)
 
 
 def fu(ctx, t):
@@ -416,7 +417,63 @@ def sector(key):
         for t in pick:
             s = ctx.tech[t]
             _buy_weight(p, t, 0.17, ctx, f"섹터 {len(cfg['names'])}개 중 주가 강도·매출·EPS 성장 종합 상위: 3개월 {f(s.get('ret63'))}%, 50일선 위, RSI {f(s.get('rsi14'),0)}")
+        # like a person who follows one sector: up to 2 related names outside it (at most ~25% together)
+        adj = ADJACENT.get(key) or {}
+        if len(pick) >= 2:
+            held_adj = [t for t in p.holdings if t in adj]
+            cand = [t for t in adj if t not in held_adj and _ok(ctx, t) and ctx.tech[t].get("sma50") and ctx.tech[t].get("sma20")
+                    and ctx.px[t] > ctx.tech[t]["sma20"] > ctx.tech[t]["sma50"] and (ctx.tech[t].get("ret63") or 0) > 0
+                    and fund_ok(ctx, t, epsGrowth=(">", -0.2), margin=(">", 0)) and (ctx.tech[t].get("rsi14") or 50) < 72]
+            cand.sort(key=lambda t: -(ctx.tech[t].get("ret63") or 0))
+            for t in cand[:max(0, 2 - len(held_adj))]:
+                s = ctx.tech[t]
+                _buy_weight(p, t, 0.12, ctx, f"섹터 연관 종목: {adj[t]}. 3개월 {f(s.get('ret63'))}%, 50일선 위, RSI {f(s.get('rsi14'),0)}")
     return run
+
+
+# Related names a sector follower would also own, with the link to the sector.
+ADJACENT = {
+    "tech": {"SMH": "반도체 ETF(기술 기업 실적의 원가·수요 지표)", "IGV": "소프트웨어 ETF", "ANET": "데이터센터 네트워크 장비",
+             "VRT": "데이터센터 전력·냉각 설비", "EQIX": "데이터센터 리츠", "NBIS": "AI 클라우드 인프라"},
+    "semis": {"VRT": "AI 데이터센터 전력·냉각", "ANET": "AI 데이터센터 네트워크", "ETN": "데이터센터 전력 설비",
+              "GEV": "전력망·가스터빈(데이터센터 전력 수요)", "VST": "데이터센터용 전력 판매", "CEG": "원전 전력(빅테크 장기계약)",
+              "SMCI": "AI 서버 조립", "DELL": "AI 서버", "COHR": "광통신 부품", "GLW": "광섬유·유리기판"},
+    "health": {"XBI": "바이오 ETF", "WELL": "요양·의료 시설 리츠", "CI": "건강보험·약제 관리", "HIMS": "원격진료·약 구독",
+               "IDXX": "동물 진단", "ZTS": "동물 의약품"},
+    "fin": {"PYPL": "온라인 결제", "XYZ": "블록(스퀘어) 결제·캐시앱", "COIN": "가상자산 거래소", "HOOD": "개인 투자 앱",
+            "SOFI": "디지털 은행", "NU": "남미 디지털 은행", "KRE": "지역은행 ETF", "IBKR": "온라인 증권"},
+    "energy": {"KMI": "가스 파이프라인", "WMB": "가스 파이프라인", "ET": "에너지 수송 파이프라인", "CCJ": "우라늄 채굴",
+               "LEU": "농축 우라늄", "NEE": "재생에너지 전력", "XLU": "유틸리티 ETF", "XLB": "소재 ETF"},
+    "consumer": {"V": "카드 결제(소비 지출)", "MA": "카드 결제(소비 지출)", "XRT": "소매 ETF", "UBER": "모빌리티·배달",
+                 "DASH": "음식 배달", "ABNB": "여행 숙박", "SPOT": "음악 구독"},
+    "industrial": {"PLTR": "국방·정부 데이터 소프트웨어", "VST": "전력(공장·데이터센터 수요)", "CEG": "원전 전력",
+                   "XLB": "소재 ETF", "IYT": "운송 ETF", "FDX": "택배·물류", "VMC": "건설 골재"},
+    "reit": {"DHI": "주택 건설", "LEN": "주택 건설", "VMC": "건설 골재", "MLM": "건설 골재", "XLU": "유틸리티 ETF",
+             "ITB": "주택건설 ETF", "HD": "주택 수리·자재 유통"},
+}
+
+
+def stars(p, ctx):
+    """별점형: 섹터와 상관없이 리서치 추천도 ★4개 이상 종목을 모은다. 별이 2개 이하로 떨어지면 판다."""
+    rs = ctx.research or {}
+    if not rs:
+        return  # no research ratings (backtests): nothing to act on
+    for t in list(p.holdings):
+        r = rs.get(t) or {}
+        if not _ok(ctx, t):
+            continue
+        s = ctx.tech.get(t, {})
+        if r.get("stars") is not None and r["stars"] <= 2:
+            _sell_all(p, t, ctx, f"추천도가 ★{r['stars']}개로 떨어짐(총점 {r.get('total')}, 매수 타이밍 {r.get('entry')})")
+        elif ctx.px[t] < p.holdings[t].avg * (1 + stop_level(-12, s, _k(p)["stop_mult"]) / 100):
+            _sell_all(p, t, ctx, f"평단 ${p.holdings[t].avg:.2f} 대비 {f((ctx.px[t]/p.holdings[t].avg-1)*100)}% 손절")
+    cand = [t for t, r in rs.items() if (r.get("stars") or 0) >= 4 and not p.qty(t) and _ok(ctx, t)
+            and not p.cooling(t, ctx.date) and not earnings_soon(ctx, t)]
+    cand.sort(key=lambda t: -(rs[t].get("total") or 0) - 0.5 * (rs[t].get("entry") or 0))
+    for t in cand[:max(0, 10 - len(p.holdings))]:
+        r = rs[t]; s = ctx.tech.get(t, {})
+        _buy_weight(p, t, 0.10, ctx, f"리서치 추천도 ★{r['stars']}개: 총점 {r.get('total')}, 매수 타이밍 {r.get('entry')}"
+                    + (", 업황 호황 감안됨" if r.get("cycle") == 1 else "") + f", RSI {f(s.get('rsi14'),0)}")
 
 
 def spy(p, ctx):
@@ -512,7 +569,7 @@ def _days(a, b):
 
 
 DECIDE = {"pure_a": discretionary, "pure_b": discretionary, "balanced": balanced, "aggressive": aggressive, "defensive": defensive, "value": value,
-          "contrarian": contrarian, "smallcap": smallcap, "dividend": dividend, "claude": claude_proxy, "spy": spy, "me": me,
+          "contrarian": contrarian, "smallcap": smallcap, "dividend": dividend, "stars": stars, "claude": claude_proxy, "spy": spy, "me": me,
           "clone_hold": clone_hold, "clone_swing": clone_swing, "clone_reset": clone_reset}
 DECIDE.update({k: sector(k) for k in SECTORS})
 
@@ -549,7 +606,7 @@ def init_me_like(p: Portfolio, ctx: Ctx, account: dict):
             p.entry[t] = ctx.date
     p.check()
 
-CAPS = {"dividend": .12, "balanced": .15, "aggressive": .25, "smallcap": .18, "value": .18, "contrarian": .18, "claude": .40}
+CAPS = {"stars": .12, "dividend": .12, "balanced": .15, "aggressive": .25, "smallcap": .18, "value": .18, "contrarian": .18, "claude": .40}
 CAPS.update({k: .22 for k in SECTORS})
 
 

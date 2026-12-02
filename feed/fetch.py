@@ -543,6 +543,10 @@ def refresh_league_cache():
         b = _raw(f, "daily")
         if b:
             (LC / f).write_bytes(b)
+    if not (LC / "dossiers.json").exists():  # first days: the copy Claude committed to main
+        b = _raw("data/dossiers.json", "main")
+        if b:
+            (LC / "dossiers.json").write_bytes(b)
     for f in ("history.csv", "volume.csv"):
         b = _raw(f + ".gz", "daily")
         if b:

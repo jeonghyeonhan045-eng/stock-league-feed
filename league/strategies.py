@@ -312,7 +312,13 @@ def dividend(p, ctx):
             _sell_all(p, t, ctx, f"배당 삭감: 최근 4회 합 ${f_['divLast4']:.2f} < 직전 4회 ${f_['divPrev4']:.2f}의 90%, 보유 근거 소멸")
         elif ctx.px[t] < h.avg * (1 + stop_level(-22, s, _k(p)["stop_mult"]) / 100):
             _sell_all(p, t, ctx, f"평단 ${h.avg:.2f} 대비 {f((ctx.px[t]/h.avg-1)*100)}%: 배당으로 메울 수 없는 하락, 손절")
-    if p.cash < 0.04 * p.value_usd() and p.holdings:
+    # dividend reinvestment: once the cash from dividends covers a share, add one to the most underweight holding
+    if p.holdings and p.cash < 0.04 * p.value_usd():
+        held = [t for t in p.holdings if _ok(ctx, t) and not p.cooling(t, ctx.date)]
+        held.sort(key=lambda t: p.weight(t))
+        for t in held[:1]:
+            if p.max_buy_qty(ctx.px[t]) >= 1 and p.div_usd > 0 and p.entry.get(t) != ctx.date:
+                p.buy(t, 1, ctx.px[t], f"배당 재투자: 그동안 받은 배당(세후 ${p.div_usd:,.2f}) 등 현금으로 비중이 가장 낮은 {t} 1주 추가", ctx.date, ctx.fx)
         return
     cands = []
     for t in STYLE["dividend"]:

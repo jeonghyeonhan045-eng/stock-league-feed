@@ -141,7 +141,7 @@ for pid, p in ports.items():
         for exd, amt in DIVS.get(t, []):
             if exd < start or exd > today or exd <= done.get(pid, {}).get(t, ""):
                 continue
-            usd = p.dividend(t, amt, exd)
+            usd = p.dividend(t, amt, exd, fx=fx)
             done.setdefault(pid, {})[t] = exd
             if usd:
                 div_recs.append({"id": f"{stamp}-{pid}-{t}-div", "pid": pid, "side": "DIV", "t": t, "qty": p.holdings[t].qty,

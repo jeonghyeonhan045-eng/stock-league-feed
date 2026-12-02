@@ -59,6 +59,9 @@ class Portfolio:
     base_weights: dict = field(default_factory=dict)  # reference mix for account-copy investors
     contrib_krw: float = 0.0  # monthly deposits added on top of the seed (KRW)
     deposits: list = field(default_factory=list)  # [{"ts", "krw", "fx", "usd"}]
+    div_usd: float = 0.0  # dividends received after tax, all time
+    div_krw: float = 0.0
+    div_by: dict = field(default_factory=dict)  # ticker -> USD received
     drift: dict = field(default_factory=dict)  # evidence-based temperament drift (league.adapt)
     budget: int | None = None  # max fills allowed this run (extended hours: 1); None = unlimited
     skipped: list = field(default_factory=list)  # orders refused by the budget, for the log
@@ -76,6 +79,8 @@ class Portfolio:
         p.base_weights = dict(doc.get("baseWeights") or {})
         p.contrib_krw = float(doc.get("contribKrw") or 0)
         p.deposits = list(doc.get("deposits") or [])
+        p.div_usd = float(doc.get("dividendsUsd") or 0); p.div_krw = float(doc.get("dividendsKrw") or 0)
+        p.div_by = dict(doc.get("dividendsBy") or {})
         p.drift = dict(doc.get("drift") or {})
         return p
 
@@ -117,7 +122,7 @@ class Portfolio:
         self.deposits.append(d)
         return d
 
-    def dividend(self, t: str, per_share: float, ex_date: str, tax: float = 0.15):
+    def dividend(self, t: str, per_share: float, ex_date: str, tax: float = 0.15, fx: float = 0.0):
         """Cash dividend for shares held before the ex-date, after 15% US withholding tax
         (the treaty rate for Korean residents). Returns the credited USD or None."""
         h = self.holdings.get(t)
@@ -127,6 +132,8 @@ class Portfolio:
             return None  # bought on/after the ex-date: no dividend
         usd = h.qty * per_share * (1 - tax)
         self.cash += usd
+        self.div_usd += usd; self.div_krw += usd * fx
+        self.div_by[t] = round(self.div_by.get(t, 0) + usd, 4)
         return round(usd, 4)
 
     def weight(self, t: str) -> float:
@@ -251,4 +258,5 @@ class Portfolio:
                 "retPct": round(self.ret_pct(fx), 3), "lastFillPx": {k: round(v, 4) for k, v in self.last_fill_px.items()},
                 "entry": dict(self.entry), "soldOn": dict(self.sold_on), "baseWeights": dict(self.base_weights),
                 "contribKrw": round(self.contrib_krw), "investedKrw": round(self.invested_krw()),
-                "deposits": self.deposits[-36:], "drift": self.drift}
+                "deposits": self.deposits[-36:], "drift": self.drift,
+                "dividendsUsd": round(self.div_usd, 4), "dividendsKrw": round(self.div_krw), "dividendsBy": self.div_by}

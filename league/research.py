@@ -49,6 +49,7 @@ def dossier(t, f: dict, r: dict, close: pd.Series | None, vol: pd.Series | None)
     # valuation
     d["valuation"] = {k: f.get(k) for k in ("per", "fwdPer", "peg2", "pbr", "fcfYield", "divYield") if f.get(k) is not None}
     # latest-year growth and last surprise from the daily fundamentals: used when the deep history is missing
+    d["dataFlags"] = f.get("dataFlags") or []
     d["scale"] = {"mcap": f.get("mcap"), "debtToEq": f.get("debtToEq"), "revGrowth": f.get("revGrowth")}
     d["fundGrowth"] = {"rev": None if f.get("revGrowth") is None else round(f["revGrowth"] * 100, 1),
                        "eps": None if f.get("epsGrowth") is None else round(f["epsGrowth"] * 100, 1),
@@ -185,7 +186,7 @@ def cycle_level(d) -> tuple[int, str]:
     ind = (d.get("industry") or "").lower()
     rg = (d.get("scale") or {}).get("revGrowth")
     cyc = any(k in ind for k in CYCLICAL)
-    if rg is not None and ((cyc and rg > 0.6) or ("semiconductor" in ind and rg > 1.5)):
+    if rg is not None and ((cyc and rg > 0.6) or (("semiconductor" in ind or "computer hardware" in ind) and rg > 1.5)):
         return 2, f"경기순환 업종에서 매출이 1년에 {rg*100:.0f}% 늘어 업황 정점 가능성이 큼"
     for k, why in CYCLE_WATCH.items():
         if k in ind:
@@ -306,6 +307,8 @@ def summary_ko(d) -> dict:
         lines.append(f"다음 실적 발표 {d['nextEarnings'][:10]}" + (f", EPS 예상 {d['nextEpsEst']}" if d.get("nextEpsEst") is not None else ""))
     if p:
         lines.append(f"주가: {p.get('trend')}, 52주 고점 대비 {p.get('off_high252', 0):.0f}%, RSI {p.get('rsi14', 0):.0f}")
+    for fl in d.get("dataFlags") or []:
+        lines.append("데이터 점검: " + fl)
     if (d.get("scores") or {}).get("stability") is not None:
         lines.append(f"규모·안정성 {d['scores']['stability']}점: " + ", ".join(d.get("stabilityWhy") or []))
     if d.get("sizeTrust") is not None and d["sizeTrust"] < 0.95:
@@ -336,6 +339,8 @@ def summary_ko(d) -> dict:
 
 
 def build(fund: dict, res: dict, hist: pd.DataFrame, vols: pd.DataFrame | None = None) -> dict:
+    from .fundclean import clean_all
+    fund = clean_all(fund)
     out = {}
     for t, f in fund.items():
         if "error" in f:

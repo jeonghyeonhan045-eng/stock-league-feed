@@ -211,6 +211,18 @@ FUND_KEYS = {
 }
 
 
+_FX = {}
+
+
+def _fx_to_usd(cur):
+    if cur not in _FX:
+        try:
+            _FX[cur] = float(yf.Ticker(f"{cur}USD=X").fast_info["last_price"])
+        except Exception:
+            _FX[cur] = None
+    return _FX[cur]
+
+
 def fetch_fundamentals():
     """Valuation, growth, quality and the next/last earnings (EPS estimate vs actual) per stock."""
     out = {}
@@ -231,8 +243,18 @@ def fetch_fundamentals():
                 return
             row = {v: info.get(k) for k, v in FUND_KEYS.items() if info.get(k) is not None}
             row["name"] = info.get("shortName") or info.get("longName")
+            cur = info.get("financialCurrency")
+            if cur:
+                row["finCur"] = cur
             if row.get("fcf") and row.get("mcap"):
-                row["fcfYield"] = round(row["fcf"] / row["mcap"] * 100, 2)
+                fcf = row["fcf"]
+                if cur and cur != "USD":  # statements in a local currency, market cap in USD
+                    rate = _fx_to_usd(cur)
+                    fcf = fcf * rate if rate else None
+                    if fcf is not None:
+                        row["fcfUsd"] = round(fcf)
+                if fcf is not None:
+                    row["fcfYield"] = round(fcf / row["mcap"] * 100, 2)
             try:
                 ed = tk.get_earnings_dates(limit=6)
                 if ed is not None and len(ed):

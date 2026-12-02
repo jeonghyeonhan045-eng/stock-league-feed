@@ -15,4 +15,5 @@ jobs:
       - run: pip install requests
       - env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SEC_UA: ${{ secrets.SEC_UA }}
         run: python feed/edgar.py

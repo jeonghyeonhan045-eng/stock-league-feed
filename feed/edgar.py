@@ -18,7 +18,9 @@ from pathlib import Path
 
 import requests
 
-UA = {"User-Agent": "StockLeagueFeed jeonghyeonhan045@users.noreply.github.com", "Accept-Encoding": "gzip, deflate"}
+# SEC asks every automated client to identify itself with a real name and contact email
+# (https://www.sec.gov/os/accessing-edgar-data). Set the repo secret SEC_UA, e.g. "Hong Gildong you@example.com".
+UA = {"User-Agent": os.environ.get("SEC_UA", ""), "Accept-Encoding": "gzip, deflate"}
 
 
 def _json(url):
@@ -104,6 +106,8 @@ def extract(cf: dict) -> dict:
 
 
 def main():
+    if not UA["User-Agent"].strip():
+        raise SystemExit("SEC_UA secret is missing: add your name and email as the repo secret SEC_UA")
     repo = os.environ.get("GITHUB_REPOSITORY", "jeonghyeonhan045-eng/stock-league-feed")
     uni = requests.get(f"https://raw.githubusercontent.com/{repo}/daily/universe.json", timeout=60).json()
     tickers = uni.get("tickers") or list((uni.get("meta") or {}).keys())

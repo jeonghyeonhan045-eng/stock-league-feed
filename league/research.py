@@ -302,7 +302,8 @@ def score_all(dossiers: dict):
 # total: momentum (widest spread, IC ~0.01 over 6 years) decided ~32% of it and value only ~3%.
 # Each part is standardised across the universe first. Quality, stability and momentum overlap
 # (corr 0.4-0.5), so their nominal weights are set lower to land the actual shares of the total at
-# growth 20 / value 20 / quality 20 / earnings 15 / stability 15 / momentum 10 (checked 2026-12-03).
+# growth 15 / value 25 / quality 20 / earnings 15 / stability 15 / momentum 10 (2026-12-03, after a 5-year
+# Finnhub backtest: value was the only part with a positive edge, growth had none).
 # Buy timing (entry) is not in the total; it joins only in the star rating, at 25%.
 LENDER_INDUSTRIES = {"Banks - Regional", "Banks - Diversified", "Credit Services", "Mortgage Finance",
                      "Capital Markets", "Financial Conglomerates", "Insurance - Life", "Insurance - Property & Casualty",
@@ -317,7 +318,7 @@ def is_lender(d: dict) -> bool:
     return d.get("industry") in LENDER_INDUSTRIES or d.get("t") in LENDER_EXTRA
 
 
-TOTAL_W = {"growth": .23, "value": .23, "quality": .14, "earnings": .14, "stability": .14, "momentum": .12}
+TOTAL_W = {"growth": .196, "value": .265, "quality": .144, "earnings": .141, "stability": .133, "momentum": .121}
 RATING_W = (.75, .25)  # total, entry
 
 

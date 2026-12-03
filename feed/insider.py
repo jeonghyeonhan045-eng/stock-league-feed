@@ -117,7 +117,13 @@ def main():
     since = (today - timedelta(days=WINDOW)).isoformat()
     out, new, t0 = {}, 0, time.time()
     keep = {}
+    budget = float(os.environ.get("INSIDER_MINUTES", "95")) * 60  # stop in time to save; the cache lets the next run carry on
+    partial = False
     for i, t in enumerate(tickers):
+        if time.time() - t0 > budget:
+            partial = True
+            print("time budget reached at", i, "of", len(tickers), flush=True)
+            break
         if t.startswith("^") or "=" in t:
             continue
         cik = cikmap.get(t.upper()) or cikmap.get(t.upper().replace(".", "-")) or cikmap.get(t.upper().replace("-", "."))
@@ -146,10 +152,14 @@ def main():
             out[t] = {"rows": rows[:12], "sum90": summarize(rows, today)}
         if i % 100 == 0:
             print(i, len(out), "new filings", new, f"{time.time() - t0:.0f}s", flush=True)
+    if partial:
+        for t, v in (old.get("tickers") or {}).items():
+            out.setdefault(t, v)
+        keep = {**{a: r for a, r in cache.items()}, **keep}
     print("done", len(out), "tickers with insider trades, new filings", new, flush=True)
     OUT.mkdir(exist_ok=True)
     (OUT / "insider.json").write_text(json.dumps({"updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                                                  "tickers": out, "cache": keep}, separators=(",", ":")))
+                                                  "tickers": out, "cache": keep, "partial": partial}, separators=(",", ":")))
     if os.environ.get("NO_PUSH"):
         return
     tok = os.environ["GITHUB_TOKEN"]

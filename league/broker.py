@@ -199,7 +199,10 @@ class Portfolio:
         self.sold_on[t] = ts[:10]
         if self.budget is not None:
             self.budget -= 1
-        f = Fill(self.pid, "SELL", t, qty, px, fee, reason, ts, fx, dict(meta or self.next_meta(t)))
+        m_ = dict(meta or self.next_meta(t))
+        m_["avgCost"] = round(h.avg, 4)  # for win rate and realized P&L on the page
+        m_["pnlUsd"] = round(qty * (px - h.avg) - fee, 2)
+        f = Fill(self.pid, "SELL", t, qty, px, fee, reason, ts, fx, m_)
         self.fills.append(f)
         return f
 

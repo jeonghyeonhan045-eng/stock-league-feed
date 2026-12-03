@@ -60,9 +60,8 @@ def review(pid, p, d: str, spy_hist: list):
     elif gap < -8:
         k["rsi_shift"] -= 2
         msg = f"최근 3개월 SPY 대비 {gap:.1f}%p → 더 확실한 자리에서만 진입"
-    elif gap > 8:
-        k["rsi_shift"] += 1
-        msg = f"최근 3개월 SPY 대비 +{gap:.1f}%p → 방식이 통하고 있어 진입 기준 조금 완화"
+    # (removed 2026-12-03) loosening entry after a strong quarter: the 1-year backtest showed it fired
+    # near cycle tops (semis, energy) and made the drawdown that followed worse
     if not msg:
         return None
     for key, (lo, hi) in BOUNDS.items():

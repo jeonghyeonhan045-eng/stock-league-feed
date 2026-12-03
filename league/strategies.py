@@ -151,10 +151,22 @@ def _stop_checks(p, ctx, stop_pct, label="손절"):
 # ---------------------------------------------------------------- style
 def balanced(p, ctx):
     uni = [t for t in STYLE["balanced"] if _ok(ctx, t)]
+    tp = p.drift.setdefault("tp", {})
     for t in list(p.holdings):
-        s = ctx.tech.get(t, {})
-        if s.get("sma200") and ctx.px.get(t, 1e9) < s["sma200"] and (s.get("macd_hist") or 0) < 0:
-            _sell_all(p, t, ctx, f"200일선(${f(s['sma200'],2)}) 이탈 + MACD 음전환, 추세 훼손")
+        s = ctx.tech.get(t, {}); h = p.holdings[t]; px_ = ctx.px.get(t)
+        if not px_:
+            continue
+        # sell only on a real break (5% under the 200-day line with MACD negative), not on a touch
+        if s.get("sma200") and px_ < s["sma200"] * 0.95 and (s.get("macd_hist") or 0) < 0:
+            _sell_all(p, t, ctx, f"200일선(${f(s['sma200'],2)})보다 5% 넘게 이탈 + MACD 음전환, 추세 훼손")
+            continue
+        # take half the profit once per position at +25% (the backtest had only stop-loss exits)
+        gain = px_ / h.avg - 1
+        if gain >= 0.25 and tp.get(t) != p.entry.get(t) and _ok(ctx, t):
+            q = math.floor(h.qty / 2)
+            if q >= 1:
+                p.sell(t, q, px_, f"평단 대비 +{gain*100:.0f}%, 절반 익절(나머지는 추세 유지 동안 보유)", ctx.date, ctx.fx)
+                tp[t] = p.entry.get(t)
     if ctx.day % 5:
         return
     cash_floor = 0.15 if (ctx.fg or 50) > 80 else 0.05
@@ -393,8 +405,16 @@ def sector(key):
     def run(p, ctx):
         for t in list(p.holdings):
             s = ctx.tech.get(t, {})
+            below = p.drift.setdefault("below50", {})
             if t != cfg["etf"] and s.get("sma50") and ctx.px.get(t, 1e9) < s["sma50"] * 0.95:
-                _sell_all(p, t, ctx, f"50일선 −5% 이탈, 섹터 내 약세 ({f(s.get('ret20'))}% 20일)")
+                # two trading days in a row under the line before selling: one bad day is often noise
+                if below.get(t) is None:
+                    below[t] = ctx.date
+                elif below[t] != ctx.date:
+                    _sell_all(p, t, ctx, f"50일선 −5% 아래 이틀째, 섹터 내 약세 ({f(s.get('ret20'))}% 20일)")
+                    below.pop(t, None)
+            else:
+                below.pop(t, None)
         if ctx.day % 5:
             return
         good = [t for t in cfg["names"] if _ok(ctx, t) and ctx.tech[t].get("sma50") and ctx.tech[t].get("sma20")
@@ -616,6 +636,37 @@ CAPS = {"stars": .12, "dividend": .12, "balanced": .15, "aggressive": .25, "smal
 CAPS.update({k: .22 for k in SECTORS})
 
 
+NO_PROTECT = {"spy", "defensive", "me", "clone_hold", "clone_swing", "clone_reset", "pure_a", "claude_pick", "claude_value",
+              "claude_growth", "claude_event"}
+
+
+def _protect_gains(p, ctx):
+    """Rule investors: once a position has been +10% or more, a 15% fall from its best price sells
+    half (once per position). The 1-year backtest had semis give back 40% from its peak."""
+    if p.pid in NO_PROTECT:
+        return
+    peak, done = p.drift.setdefault("peak", {}), p.drift.setdefault("protected", {})
+    for t in list(p.holdings):
+        px_ = ctx.px.get(t); h = p.holdings[t]
+        if not px_:
+            continue
+        key = p.entry.get(t) or ""
+        pk = peak.get(t)
+        if not pk or pk[1] != key:
+            pk = [max(px_, h.avg), key]
+        pk[0] = max(pk[0], px_)
+        peak[t] = pk
+        if done.get(t) == key or pk[0] < h.avg * 1.10 or px_ > pk[0] * 0.85 or not _ok(ctx, t):
+            continue
+        q = math.floor(h.qty / 2)
+        if q >= 1:
+            p.sell(t, q, px_, f"고점 ${pk[0]:.2f} 대비 {(px_/pk[0]-1)*100:.0f}% 하락, 번 것의 절반 지키기(절반 매도)", ctx.date, ctx.fx)
+            done[t] = key
+    for t in list(peak):
+        if t not in p.holdings:
+            peak.pop(t, None)
+
+
 def _with_trim(pid, fn):
     cap = CAPS.get(pid)
 
@@ -624,6 +675,7 @@ def _with_trim(pid, fn):
         p.evidence_fn = lambda t: evidence(ctx, t, ctx.news)
         # extended hours: at most one order per investor per hour (the live step runs every few minutes)
         p.budget = (0 if p.pid in (getattr(ctx, 'ext_used', None) or ()) else 1) if ctx.session in EXTENDED else None
+        _protect_gains(p, ctx)
         fn(p, ctx)
         if cap is None or ctx.day % 5:
             p.budget = None

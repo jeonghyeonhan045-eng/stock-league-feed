@@ -163,7 +163,7 @@ def stability_score(d) -> tuple[int | None, list[str]]:
     mc = (d.get("scale") or {}).get("mcap")
     if mc:
         import math
-        sc_.append(max(0, min(100, 20 + 30 * math.log10(mc / 1e9))))
+        sc_.append(max(0, min(100, 30 + 25 * math.log10(mc / 1e9))))
         why.append(f"시총 ${mc/1e9:,.1f}B")
     v = (d.get("price") or {}).get("vol20")
     if v:
@@ -278,16 +278,17 @@ def score_all(dossiers: dict):
         d["cycle"], d["cycleWhy"] = cycle_level(d)
         d["cyclicalPeak"] = d["cycle"] == 2
         # good times inflate growth, cheapness and profitability: trust them less
-        cut = {1: {"growth": .75, "value": .75, "quality": .75}, 2: {"growth": .5, "value": .5, "quality": .75}}.get(d["cycle"], {})
+        cut = {1: {"growth": .6, "value": .6, "quality": .6}, 2: {"growth": .5, "value": .5, "quality": .75}}.get(d["cycle"], {})
         for k, f_ in cut.items():
             if sc.get(k) is not None:
                 sc[k] = round(50 + (sc[k] - 50) * f_)
         # smaller companies swing to extreme growth / valuation / surprise numbers more easily:
-        # trust those parts less ($1B: 60%, $10B: 80%, $100B+: 100% of their distance from 50)
+        # trust those parts less ($1B: 75%, $10B: 87.5%, $100B+: 100% of their distance from 50;
+        # was 60/80/100 until 2026-12-03, which buried small caps: their average total sat at 39)
         mc = (d.get("scale") or {}).get("mcap")
         if mc:
             import math
-            k_ = max(0.6, min(1.0, 0.6 + 0.2 * math.log10(max(mc, 1e9) / 1e9)))
+            k_ = max(0.75, min(1.0, 0.75 + 0.125 * math.log10(max(mc, 1e9) / 1e9)))
             d["sizeTrust"] = round(k_, 2)
             for k in ("growth", "value", "earnings"):
                 if sc.get(k) is not None:
@@ -417,7 +418,7 @@ def summary_ko(d) -> dict:
     if d.get("cycle") == 2:
         lines.append(f"업황 정점 의심: {d['cycleWhy']} → 성장·밸류 점수 절반, 퀄리티 25% 덜 반영, 추천도 별 1개 감점")
     elif d.get("cycle") == 1:
-        lines.append(f"업황 호황 감안: {d['cycleWhy']} → 성장·밸류·퀄리티 점수를 25% 덜 반영")
+        lines.append(f"업황 호황 감안: {d['cycleWhy']} → 성장·밸류·퀄리티 점수를 40% 덜 반영")
     if (d.get("scores") or {}).get("entry") is not None:
         lines.append(f"지금 매수 타이밍 {d['scores']['entry']}점: " + ", ".join(d.get("entryWhy") or []))
     # strengths / risks

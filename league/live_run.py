@@ -29,7 +29,7 @@ from league.explain import evidence
 from league import adapt
 from league.universe import ROSTER, SECTORS, STYLE
 
-PRIVATE = ["me", "clone_hold", "clone_swing", "clone_reset", "claude", "pure_a", "pure_b"]
+PRIVATE = ["me", "clone_hold", "clone_swing", "clone_reset", "claude", "pure_a", "pure_b", "claude_pick"]
 PIDS = [p_ for p_ in ROSTER if (p_ in PRIVATE) == (A.pids == "private")]
 KST = timezone(timedelta(hours=9))
 now = datetime.now(timezone.utc); ts = now.isoformat(timespec="seconds"); kst = now.astimezone(KST)
@@ -107,7 +107,9 @@ ctx.ext_used = {t_["pid"] for t_ in state["trades"] if t_.get("side") in ("BUY",
 ctx.research = {t: {"stars": d.get("stars"), "total": (d.get("scores") or {}).get("total"),
                     "entry": (d.get("scores") or {}).get("entry"), "cycle": d.get("cycle"), "rating": d.get("rating")} for t, d in dos.items()}
 
-NEW_PF = {"stars": {"name": "별점형", "style": "리서치 추천도 ★4개 이상 모으기", "group": "style", "color": "#e6a700", "order": 6.6,
+NEW_PF = {"claude_pick": {"name": "Claude 종목형", "style": "기업 분석으로 고른 6~8종목", "group": "pure", "color": "#6b4fd6", "order": 0.5,
+                          "thesis": "Claude가 리서치 별점 상위 종목 중에서 최근 실적, 위험, 가격을 직접 조사해 6~8종목을 고르고 업종이 겹치지 않게 나눠 담아. 규칙 대신 매번 판단과 근거를 남기고, 실적이 꺾이거나 산 이유가 깨지면 판다. 규칙대로 사는 별점형과 비교하려고 2026-12-03에 합류했고, 수익률은 이 날부터 넣은 원금 기준이야."},
+          "stars": {"name": "별점형", "style": "리서치 추천도 ★4개 이상 모으기", "group": "style", "color": "#e6a700", "order": 6.6,
                     "thesis": "섹터와 상관없이 종목 리서치의 추천도(총점 60% + 지금 매수 타이밍 40%, 업황 감점 반영)가 ★4개 이상인 회사를 10개 안팎, 종목당 약 10%로 모아. 별이 2개 이하로 떨어지거나 평단 대비 손절선(변동성 반영 약 -12%)을 깨면 팔아. 실적 발표 2일 전에는 새로 사지 않아. 2026-12-02에 합류해서 수익률은 이 날부터 넣은 원금 기준이야."},
           "dividend": {"name": "배당형", "style": "배당 성장주 모으기", "group": "style", "color": "#b8860b", "order": 6.5,
                        "thesis": "배당을 3년 이상 꾸준히 늘려온 회사(배당수익률 2~9%, 배당성향 85% 미만)를 12개 안팎으로 모아. 받은 배당은 현금으로 쌓았다가 다시 사. 배당을 깎거나 평단 대비 크게 떨어지면 팔아. 2026-12-02에 합류해서 수익률은 이 날부터 넣은 원금 기준이야."}}
@@ -151,7 +153,7 @@ for pid, p in ports.items():
 if div_recs: print("dividends", [(r["pid"], r["t"], r["usd"]) for r in div_recs])
 
 disc = json.load(open(A.discretion)) if A.discretion and os.path.exists(A.discretion) else {}
-NAMES = {"pure_a": "Claude 순수 A", "pure_b": "Claude 순수 B"}
+NAMES = {"pure_a": "Claude 순수 A", "pure_b": "Claude 순수 B", "claude_pick": "Claude 종목형"}
 
 
 def news_for(t, k=3):

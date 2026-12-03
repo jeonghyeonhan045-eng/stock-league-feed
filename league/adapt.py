@@ -9,7 +9,7 @@ Passive or rule-fixed players (spy, me, pure_a/pure_b, defensive) never drift.
 from __future__ import annotations
 from datetime import date
 
-FIXED = {"spy", "me", "pure_a", "pure_b", "defensive", "claude", "clone_hold", "clone_swing"}  # no knob to turn
+FIXED = {"spy", "me", "pure_a", "pure_b", "claude_pick", "defensive", "claude", "clone_hold", "clone_swing"}  # no knob to turn
 REVIEW_DAYS = 30          # calendar days between reviews
 BOUNDS = {"rsi_shift": (-8.0, 6.0), "stop_mult": (0.8, 1.4)}
 

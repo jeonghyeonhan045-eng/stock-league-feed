@@ -1,5 +1,6 @@
 name: feed-live
-# US pre-market 04:00 ET → after-hours 20:00 ET, quotes every 60 s.
+# US pre-market 04:00 ET → after-hours 20:00 ET, quotes every 60 s, rule investors every 10 min.
+# Each loop starts the next one itself while a session is open (GitHub cron is unreliable).
 # Three back-to-back jobs (GitHub caps a job at 6 h). Times in UTC (EST = UTC-5; shift -1 h in US daylight time).
 on:
   schedule:
@@ -11,6 +12,7 @@ on:
       minutes: {description: "loop length in minutes", default: "340"}
 permissions:
   contents: write
+  actions: write
 concurrency:
   group: feed-live
   cancel-in-progress: true

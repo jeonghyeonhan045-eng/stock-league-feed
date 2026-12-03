@@ -614,7 +614,7 @@ def loop(minutes, every):
             print(now_iso(), len(q), "quotes", flush=True)
         except Exception as e:
             print("loop error:", e, flush=True)
-        if n % 5 == 2:
+        if n % 10 == 2:  # rule investors trade every 10 minutes (quotes stay every minute)
             try:
                 league_step()
             except Exception as e:
@@ -622,7 +622,42 @@ def loop(minutes, every):
         n += 1
         if n % 60 == 0:
             refresh_universe()
+            _daily_watchdog()
         time.sleep(max(5, every - (time.time() - t0)))
+    # GitHub's own cron often skips runs: if the US session (pre, regular or after-hours) is still
+    # open, start the next loop ourselves so quotes and trades never stop mid-session
+    if session_label(dt.datetime.now(dt.timezone.utc)) != "closed":
+        print("chain next feed-live:", _dispatch("feed-live.yml", {"minutes": "340"}), flush=True)
+
+
+_DAILY_ASKED = [False]
+
+
+def _dispatch(workflow, inputs=None):
+    repo, tok = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
+    if not (repo and tok):
+        return "no token"
+    r = requests.post(f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/dispatches",
+                      headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"},
+                      json={"ref": "main", **({"inputs": inputs} if inputs else {})}, timeout=30)
+    return r.status_code
+
+
+def _daily_watchdog():
+    """Research (scores, stars) is rebuilt by feed-daily. Its cron is unreliable, so if the daily branch
+    is more than 20 hours old, ask for a run (once per loop)."""
+    if _DAILY_ASKED[0]:
+        return
+    try:
+        repo = os.environ.get("GITHUB_REPOSITORY")
+        r = requests.get(f"https://api.github.com/repos/{repo}/commits/daily",
+                         headers={"Authorization": f"Bearer {os.environ.get('GITHUB_TOKEN')}"}, timeout=30).json()
+        when = dt.datetime.fromisoformat(r["commit"]["committer"]["date"].replace("Z", "+00:00"))
+        if (dt.datetime.now(dt.timezone.utc) - when).total_seconds() > 20 * 3600:
+            _DAILY_ASKED[0] = True
+            print("daily is stale, dispatch feed-daily:", _dispatch("feed-daily.yml"), flush=True)
+    except Exception as e:
+        print("daily watchdog error:", e, flush=True)
 
 
 def dividend_stats(fund):

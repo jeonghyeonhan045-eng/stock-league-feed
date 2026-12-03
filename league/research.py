@@ -206,15 +206,20 @@ def score_all(dossiers: dict):
         g = by_sector.get(dossiers[t].get("sector") or "?", [])
         return g if len(g) >= 5 else list(dossiers)
 
-    metrics = {
+    metrics = {  # noqa
         "growth": [("revYoYLast", True), ("revCAGR", True), ("epsCAGR", True)],
-        "value": [("fwdPer", False), ("fcfYield", True), ("peg2", False)],
+        "value": [("fwdPer", False), ("fcfYield", True), ("peg2", False), ("pbrInv", False)],  # P/B only for lenders
         "quality": [("margin", True), ("roe", True), ("debtToEq", False)],
         "earnings": [("avgSurprise", True), ("beatRate", True), ("epsRev90", True)],
         "momentum": [("ret126", True), ("ret63", True), ("off_high252", True)],
     }
 
     def val(d, k):
+        if is_lender(d) and k in ("fcfYield", "debtToEq"):
+            return None  # loans and deposits run through cash flow and liabilities: not a measure here
+        if k == "pbrInv":
+            v = d["valuation"].get("pbr")
+            return v if (v is not None and v > 0 and is_lender(d)) else None
         if k in ("fwdPer", "peg2", "fcfYield"):
             v = d["valuation"].get(k)
             if k in ("fwdPer", "peg2") and v is not None and v <= 0:
@@ -231,18 +236,31 @@ def score_all(dossiers: dict):
             return fg.get({"revYoYLast": "rev", "epsCAGR": "eps", "avgSurprise": "surprise"}[k])
         return d.get(k)
 
+    lenders = [x for x, dx in dossiers.items() if is_lender(dx)]
+    rank_cache = {}
+
+    def ranked(g_key, g, k, hb):
+        key = (g_key, k)
+        if key not in rank_cache:
+            rank_cache[key] = _rank({x: val(dossiers[x], k) for x in g}, k, hb)
+        return rank_cache[key]
+
     for t, d in dossiers.items():
         g = peers(t)
+        lend = is_lender(d)
         sc = {}
         for name, ms in metrics.items():
             parts = []
-            for k, hb in ms:
-                r = _rank({x: val(dossiers[x], k) for x in g}, k, hb)
+            applicable = [(k, hb) for k, hb in ms
+                          if not (lend and k in ("fcfYield", "debtToEq")) and not (not lend and k == "pbrInv")]
+            for k, hb in applicable:
+                # P/B is compared among lenders only; everything else within the sector
+                r = ranked("lenders", lenders, k, hb) if k == "pbrInv" else ranked(d.get("sector") if len(by_sector.get(d.get("sector") or "?", [])) >= 5 else "*", g, k, hb)
                 if t in r:
                     parts.append(r[t])
-            # each part averages up to 3 measures; with fewer, pull it toward 50 so one noisy number
-            # (a one-off revenue jump, a single big surprise) cannot make a 100 on its own
-            sc[name] = round(50 + (st.mean(parts) - 50) * len(parts) / len(ms)) if parts else None
+            # each part averages its measures; with fewer than it could have, pull it toward 50 so one
+            # noisy number (a one-off revenue jump, a single big surprise) cannot make a 100 on its own
+            sc[name] = round(50 + (st.mean(parts) - 50) * len(parts) / len(applicable)) if parts else None
         sc["entry"], d["entryWhy"] = entry_score(d)
         sc["stability"], d["stabilityWhy"] = stability_score(d)
         d["cycle"], d["cycleWhy"] = cycle_level(d)
@@ -274,6 +292,19 @@ def score_all(dossiers: dict):
 # (corr 0.4-0.5), so their nominal weights are set lower to land the actual shares of the total at
 # growth 20 / value 20 / quality 20 / earnings 15 / stability 15 / momentum 10 (checked 2026-12-03).
 # Buy timing (entry) is not in the total; it joins only in the star rating, at 25%.
+LENDER_INDUSTRIES = {"Banks - Regional", "Banks - Diversified", "Credit Services", "Mortgage Finance",
+                     "Capital Markets", "Financial Conglomerates", "Insurance - Life", "Insurance - Property & Casualty",
+                     "Insurance - Diversified", "Insurance - Specialty", "Insurance - Reinsurance", "Insurance Brokers",
+                     "Asset Management", "REIT - Mortgage", "Regional Banks", "Diversified Banks", "Consumer Finance"}
+LENDER_EXTRA = {"MELI", "SOFI", "AFRM", "UPST", "PYPL", "SQ", "XYZ", "LC", "NU", "SE"}  # big loan books inside non-bank labels
+
+
+def is_lender(d: dict) -> bool:
+    """Banks, insurers, lenders: FCF and debt/equity mean little for them, so they are scored on
+    P/E, P/B, ROE and margin instead (credit-quality data such as NPLs is not in the feed yet)."""
+    return d.get("industry") in LENDER_INDUSTRIES or d.get("t") in LENDER_EXTRA
+
+
 TOTAL_W = {"growth": .23, "value": .23, "quality": .14, "earnings": .14, "stability": .14, "momentum": .12}
 RATING_W = (.75, .25)  # total, entry
 

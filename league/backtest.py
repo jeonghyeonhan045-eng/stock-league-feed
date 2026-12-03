@@ -136,7 +136,8 @@ def run(df: pd.DataFrame, start: str | None, end: str | None, fg_hist: dict | No
 def audit(ports, snaps, log) -> list[dict]:
     """Mandate + accounting checks that the engine itself does not enforce."""
     probs = []
-    allowed = {k: set(v["names"]) | {v["etf"]} for k, v in SECTORS.items()}
+    from .strategies import ADJACENT
+    allowed = {k: set(v["names"]) | {v["etf"]} | set(ADJACENT.get(k, [])) for k, v in SECTORS.items()}
     allowed.update({k: set(v) for k, v in STYLE.items()})
     allowed["spy"] = {"SPY"}
     for k in ("me", "clone_hold", "clone_swing"):
@@ -237,7 +238,8 @@ def main(argv=None):
     for p in probs[:25]:
         print("  ", p)
     json.dump({"summary": tab.reset_index().to_dict("records"), "errors": errors, "audit": probs,
-               "trades": log[-500:]}, open(a.out, "w"), ensure_ascii=False, default=str)
+               "trades": log, "snaps": snaps.reset_index().to_dict("records"), "drift": run.drift_log},
+              open(a.out, "w"), ensure_ascii=False, default=str)
     return len(errors) + len(probs)
 
 

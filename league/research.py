@@ -452,7 +452,70 @@ def build(fund: dict, res: dict, hist: pd.DataFrame, vols: pd.DataFrame | None =
     score_all(out)
     for d in out.values():
         d["summary"] = summary_ko(d)
+        d["why3"] = why3(d)
     return out
+
+
+def _f(x, nd=0):
+    return f"{x:,.{nd}f}"
+
+
+def _part_words(d, k, strong):
+    """Plain phrase for a score part. strong=True -> (middle form, last form); False -> sentence."""
+    v, q, p = d.get("valuation") or {}, d.get("quality") or {}, d.get("price") or {}
+    mc = (d.get("mcap") or 0) / 1e9
+    def two(stem_mid, stem_last, num=""):
+        n = f"({num})" if num else ""
+        return (f"{stem_mid}{n}", f"{stem_last}{n}")
+    if k == "growth":
+        r = d.get("revYoYLast")
+        if strong: return two("매출이 빠르게 늘고", "매출이 빠르게 늘어서", f"+{r:.0f}%" if r is not None else "")
+        return f"매출 성장이 더뎌" + (f"({r:+.0f}%)" if r is not None else "")
+    if k == "value":
+        if is_lender(d) and v.get("pbr"):
+            return two("장부가 대비 싸고", "장부가 대비 싸서", f"PBR {v['pbr']:.1f}") if strong else f"장부가 대비 비싸(PBR {v['pbr']:.1f})"
+        pe = v.get("fwdPer")
+        if strong: return two("이익에 비해 싸고", "이익에 비해 싸서", f"선행 PER {pe:.0f}" if pe and pe > 0 else "")
+        return f"이익에 비해 비싸(선행 PER {pe:.0f})" if pe and pe > 0 else "아직 이익이 없어 가격이 부담돼"
+    if k == "quality":
+        m, roe = q.get("margin"), q.get("roe")
+        bits = ", ".join(x for x in ([f"순이익률 {m*100:.0f}%"] if m is not None else []) + ([f"ROE {roe*100:.0f}%"] if roe is not None else []))
+        return two("돈을 잘 남기고", "돈을 잘 남겨서", bits) if strong else f"수익성이 낮아{f'({bits})' if bits else ''}"
+    if k == "earnings":
+        b, n = d.get("beats"), d.get("reports")
+        if strong: return two("실적이 예상을 자주 넘고", "실적이 예상을 자주 넘어서", f"{b}/{n}회" if n else "")
+        return f"실적이 예상에 못 미친 적이 많아" + (f"({b}/{n}회)" if n else "")
+    if k == "stability":
+        return two("규모가 크고 안정적이고", "규모가 크고 안정적이라서", f"시총 ${mc:,.0f}B") if strong else f"작거나 주가 변동이 커(시총 ${mc:,.1f}B)"
+    if k == "momentum":
+        r, o = p.get("ret126"), p.get("off_high252")
+        if strong: return two("주가 흐름이 강하고", "주가 흐름이 강해서", f"6개월 {r:+.0f}%" if r is not None else "")
+        return f"주가가 하락 흐름이야" + (f"(고점 대비 {o:.0f}%)" if o is not None else "")
+    return ("", "") if strong else ""
+
+
+def why3(d) -> list[str]:
+    """Three short lines in plain words: where the company stands, what lifts its total, what holds it back."""
+    sc = d.get("scores") or {}
+    tot = sc.get("total")
+    if tot is None:
+        return []
+    parts = [k for k in TOTAL_W if sc.get(k) is not None]
+    ranked = sorted(parts, key=lambda k: -(sc[k] - 50) * TOTAL_W[k])
+    top = [k for k in ranked if sc[k] >= 60][:2]
+    weak = [k for k in sorted(parts, key=lambda k: sc[k]) if sc[k] <= 45][:1]
+    pct = d.get("ratingPct")
+    l1 = f"총점 {tot}점" + (f", 별점 순위로 전체 상위 {max(1, round(pct))}%" if pct is not None else "") + "."
+    if top:
+        ws = [_part_words(d, k, True) for k in top]
+        body = ", ".join([w[0] for w in ws[:-1]] + [ws[-1][1]])
+        l2 = ("높은 이유: " if tot >= 60 else "받쳐주는 것: ") + body + " 점수를 받아."
+    else:
+        l2 = "특별히 강한 항목 없이 고르게 평범해."
+    l3 = "약한 점: " + (_part_words(d, weak[0], False) + "." if weak else "크게 빠지는 항목은 없어.")
+    if d.get("cycle"):
+        l3 += " 업황이 좋은 시기라 점수를 일부 깎았어."
+    return [l1, l2, l3]
 
 
 def slim(d):

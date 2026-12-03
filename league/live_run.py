@@ -237,7 +237,7 @@ def enrich(pid, fill):
                                 [f"50일선(${num(s.get('sma50'),2)})까지 {num((px[t]/s['sma50']-1)*100 if s.get('sma50') else None,1,'%')} 여유: 그 아래로 빠지면 손실 확정"]) +
                                ([f"시장 심리 공포 구간(공탐 {fg:.0f})"] if fg < 45 else []))[:3]})
     fill.meta["company"] = company_block(t)
-    fill.meta["plain"] = _plain.plain_lines(fill.t, fill.side, fill.qty, fill.reason, s, f, d.get("stars"), w, fill.meta["plan"], COMP)
+    fill.meta["plain"] = _plain.plain_lines(fill.t, fill.side, fill.qty, fill.reason, s, f, d.get("stars"), w, fill.meta["plan"], COMP, pid)
     ev = fill.meta.setdefault("evidence", {}); ev["news"] = news_for(t)
     lines = (d.get("summary") or {}).get("lines", [])
     if lines: ev["data"] = {"리서치 요약": " / ".join(lines[:5]), "리서치 점수": sc}

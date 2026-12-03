@@ -79,6 +79,9 @@ def dossier(t, f: dict, r: dict, close: pd.Series | None, vol: pd.Series | None)
     eh = r.get("epsHistory") or []
     d["epsHistory"] = eh
     s_ = [x["surprisePct"] for x in eh if x.get("surprisePct") is not None]
+    if s_ and f.get("thinForeign"):
+        s_ = []  # foreign ADR with fewer than 5 analysts: estimates often in a different unit
+        d["surpriseSkipped"] = True
     if s_:
         d["beats"] = sum(1 for x in s_ if x > 0)
         d["reports"] = len(s_)

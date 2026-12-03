@@ -31,6 +31,16 @@ def clean_fund(f: dict) -> dict:
             for k in ("per", "margin", "roe", "epsGrowth"):
                 f.pop(k, None)
             flags.append(f"최근 EPS가 예상 EPS의 {1/r:.1f}배라(일회성 이익·데이터 오류 의심) 최근 PER·이익률·ROE 제외")
+    # forward EPS that the quarterly estimate does not support (seen on foreign ADRs with 1-2 analysts,
+    # where the yearly figure is per ordinary share or in local currency): value on trailing P/E
+    fe, ne, per2 = f.get("fwdEps"), f.get("nextEpsEst"), f.get("per")
+    if cur and cur != "USD" and fe and ne and fe > 0 and ne > 0 and ne * 4 < 0.6 * fe and per2 and per2 > 0 and f.get("fwdPer") != per2:
+        f["fwdPerRaw"] = f.get("fwdPer")
+        f["fwdPer"] = per2
+        f.pop("peg2", None)
+        flags.append(f"연간 예상 EPS {fe:.2f}가 다음 분기 예상 {ne:.2f}×4와 맞지 않아 선행 PER 대신 최근 PER {per2:.1f}로 평가")
+    if cur and cur != "USD" and (f.get("analysts") or 0) < 5:
+        f["thinForeign"] = True  # surprise history of a thinly covered foreign ADR is not trusted
     if flags:
         f["dataFlags"] = flags
     return f

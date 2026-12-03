@@ -210,6 +210,49 @@ def company_text(t):
     return head + body + sw
 
 
+def plan_for(fill, s, f, w):
+    """Exit plan that fits where the price is: a buy far below the 50-day line (a dip buy) gets a
+    price stop, not 'below the 50-day line', which would already be true at entry."""
+    tgt = f"애널리스트 평균 목표가 ${f['target']:.2f} 참고" if f.get("target") else "목표가 데이터 없음"
+    sma50 = s.get("sma50")
+    if fill.side == "BUY" and sma50 and fill.px < sma50:
+        lvl = stop_level(-12, s)
+        stop_px = fill.px * (1 + lvl / 100)
+        return {"sizing": f"약 {w:.0f}%", "target": tgt, "stop": f"${stop_px:.2f}({lvl:.0f}%) 아래로 더 빠지면 손절",
+                "horizon": "수주~수개월", "invalidation": f"반등 없이 손절선을 깨거나 실적·가이던스가 꺾일 때 (50일선 ${sma50:.2f} 회복이 1차 목표)"}
+    return {"sizing": f"약 {w:.0f}%", "target": tgt, "stop": f"50일선 ${num(sma50,2)} 이탈 시 재검토", "horizon": "수주~수개월",
+            "invalidation": "50일선 아래 마감 또는 MACD 음전환"}
+
+
+def plain_lines(fill, s, f, d, w, plan):
+    """Three short lines in plain words: what, why, when it is wrong. Numbers only where they carry the point."""
+    c = COMP.get(fill.t) or []
+    name = (c[2] if len(c) > 2 and c[2] else (c[0] if c else fill.t))
+    what = (c[1] if len(c) > 1 else "").split(",")[0].split("(")[0].strip()
+    act = "샀어" if fill.side == "BUY" else "팔았어"
+    l1 = f"{name}{f'({what})' if what else ''} {fill.qty:.0f}주를 {act}. 포트폴리오의 {w:.0f}%야."
+    if fill.side == "SELL":
+        return [l1, f"이유: {fill.reason.split(' · ')[0]}.", "판 뒤 다시 오르면 놓칠 수 있지만, 정한 규칙을 지키는 쪽을 택했어."]
+    state = []
+    off, r63, rsi = s.get("off_high252"), s.get("ret63"), s.get("rsi14")
+    if (rsi is not None and rsi < 32) or (off is not None and off < -25):
+        state.append(f"주가가 1년 고점보다 {abs(off or 0):.0f}% 빠져 과하게 싸진 상태")
+    elif r63 is not None and r63 > 15:
+        state.append(f"최근 3개월 {r63:.0f}% 오르며 흐름이 강하고")
+    good = []  # (middle form, last form)
+    pe, fcf, rg, sp = f.get("fwdPer"), f.get("fcfYield"), f.get("revGrowth"), f.get("lastSurprisePct")
+    if pe and 0 < pe < 16: good.append((f"이익에 비해 주가가 싸고(선행 PER {pe:.0f})", f"이익에 비해 주가가 싸서(선행 PER {pe:.0f})"))
+    if fcf and fcf > 5: good.append((f"현금을 잘 벌고(FCF 수익률 {fcf:.0f}%)", f"현금을 잘 벌어서(FCF 수익률 {fcf:.0f}%)"))
+    if rg and rg > 0.15: good.append((f"매출이 {rg*100:.0f}% 늘고", f"매출이 {rg*100:.0f}% 늘어서"))
+    if sp and sp > 10: good.append((f"직전 실적이 예상보다 {sp:.0f}% 좋았고", f"직전 실적이 예상보다 {sp:.0f}% 좋아서"))
+    if d.get("stars") and d["stars"] >= 4: good.append((f"리서치 별점이 ★{d['stars']}이고", f"리서치 별점이 ★{d['stars']}라서"))
+    g = good[:2]
+    why = (", ".join([x[0] for x in g[:-1]] + [g[-1][1]]) + " ") if g else "규칙 신호가 맞아서 "
+    l2 = ((f"{state[0]}인데 회사는 " if state[0].endswith("상태") else f"{state[0]}, 회사도 ") if state else "") + why + "샀어."
+    l3 = f"틀렸다고 보는 때: {plan['stop']}."
+    return [l1, l2, l3]
+
+
 def enrich(pid, fill):
     t = fill.t; s = tech.get(t, {}); f = fu(ctx, t); d = dos.get(t, {}); sc = d.get("scores", {}); p = ports[pid]
     w = fill.qty * fill.px / max(p.value_usd(), 1) * 100
@@ -226,9 +269,7 @@ def enrich(pid, fill):
     fill.meta.update({"why": why,
                       "whyNow": f"{kst:%H:%M} {SKIP_LABEL[session]} 체결가 ${fill.px:.2f} 확인, 이번 실행에서 규칙 신호 충족: {fill.reason}" +
                                 (" (시간외라 1건만)" if session != "regular" else ""),
-                      "plan": {"sizing": f"약 {w:.0f}%", "target": f"애널리스트 평균 목표가 ${f['target']:.2f} 참고" if f.get("target") else "목표가 데이터 없음",
-                               "stop": f"50일선 ${num(s.get('sma50'),2)} 이탈 시 재검토", "horizon": "수주~수개월",
-                               "invalidation": f"50일선 아래 마감 또는 MACD 음전환"},
+                      "plan": plan_for(fill, s, f, w),
                       "alternatives": candidates(pid, t),
                       "risks": (([f"다음 실적 {f['nextEarnings'][:10]}"] if f.get("nextEarnings") else []) +
                                ([f"변동성 큼(연 {s['vol20']:.0f}%)"] if (s.get("vol20") or 0) > 45 else []) +
@@ -237,6 +278,7 @@ def enrich(pid, fill):
                                 [f"50일선(${num(s.get('sma50'),2)})까지 {num((px[t]/s['sma50']-1)*100 if s.get('sma50') else None,1,'%')} 여유: 그 아래로 빠지면 손실 확정"]) +
                                ([f"시장 심리 공포 구간(공탐 {fg:.0f})"] if fg < 45 else []))[:3]})
     fill.meta["company"] = company_block(t)
+    fill.meta["plain"] = plain_lines(fill, s, f, d, w, fill.meta["plan"])
     ev = fill.meta.setdefault("evidence", {}); ev["news"] = news_for(t)
     lines = (d.get("summary") or {}).get("lines", [])
     if lines: ev["data"] = {"리서치 요약": " / ".join(lines[:5]), "리서치 점수": sc}
@@ -266,7 +308,7 @@ for pid in PIDS:
             fn = p.buy if o["side"] == "BUY" else p.sell
             f_ = fn(o["t"], o["qty"], px[o["t"]], o["reason"], ts, fx)
             if f_:
-                f_.meta.update({k: o[k] for k in ("why", "whyNow", "plan", "alternatives", "risks") if k in o})
+                f_.meta.update({k: o[k] for k in ("why", "whyNow", "plan", "alternatives", "risks", "plain") if k in o})
                 f_.meta.setdefault("evidence", {})["news"] = news_for(o["t"])
                 f_.meta["company"] = company_block(o["t"])
                 f_.meta["why"] = company_text(o["t"]) + "[판단] " + f_.meta.get("why", "")

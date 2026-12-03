@@ -78,7 +78,8 @@ def dossier(t, f: dict, r: dict, close: pd.Series | None, vol: pd.Series | None)
     # earnings track record
     eh = r.get("epsHistory") or []
     d["epsHistory"] = eh
-    s_ = [x["surprisePct"] for x in eh if x.get("surprisePct") is not None]
+    # each quarter's surprise is capped at +/-50%: a tiny estimate (a few cents) makes a +300% that says little
+    s_ = [max(-50.0, min(50.0, x["surprisePct"])) for x in eh if x.get("surprisePct") is not None]
     if s_ and f.get("thinForeign"):
         s_ = []  # foreign ADR with fewer than 5 analysts: estimates often in a different unit
         d["surpriseSkipped"] = True
@@ -196,6 +197,14 @@ def cycle_level(d) -> tuple[int, str]:
             return 1, why
     if cyc and rg is not None and rg > 0.25:
         return 1, f"경기순환 업종 호황기(매출 +{rg*100:.0f}%)"
+    # metal miners earn record margins when the metal price is high, even on modest revenue growth
+    mg = (d.get("quality") or {}).get("margin")
+    if any(k in ind for k in ("gold", "silver", "precious metals", "copper")) and mg is not None and mg > 0.25:
+        return 1, f"금속 가격 강세로 순이익률이 {mg*100:.0f}%까지 올라간 시기(가격이 꺾이면 이익이 빠르게 줄어듦)"
+    if "semiconductor" in ind and rg is not None and rg > 0.6:
+        return 1, f"반도체 호황기(매출 +{rg*100:.0f}%)"
+    if "computer hardware" in ind and rg is not None and rg > 0.4:
+        return 1, f"저장장치·하드웨어 호황기(매출 +{rg*100:.0f}%)"
     return 0, ""
 
 
@@ -338,6 +347,10 @@ def combine_scores(dossiers: dict):
         sc = d["scores"]
         zt = (raw[t] - m) / s_ if t in raw else None
         sc["total"] = None if zt is None else max(0, min(100, round(50 + 15 * zt)))  # mean 50, sd 15
+        if sc["total"] is not None and d.get("cycle") == 2 and sc["total"] > 70:
+            # likely cycle top: peak earnings make every ratio look great, so cap the company score
+            zt = (70 - 50) / 15
+            sc["total"] = 70
         d.pop("rating", None)
         if zt is not None and sc.get("entry") is not None:
             ze = (sc["entry"] - zs["entry"][0]) / zs["entry"][1]

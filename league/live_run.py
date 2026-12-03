@@ -273,7 +273,7 @@ for pid in PIDS:
             fn = p.buy if o["side"] == "BUY" else p.sell
             f_ = fn(o["t"], o["qty"], px[o["t"]], o["reason"], ts, fx)
             if f_:
-                f_.meta.update({k: o[k] for k in ("why", "whyNow", "plan", "alternatives", "risks", "plain") if k in o})
+                f_.meta.update({k: o[k] for k in ("why", "whyNow", "plan", "alternatives", "risks", "plain", "plainBy") if k in o})
                 f_.meta.setdefault("evidence", {})["news"] = news_for(o["t"])
                 f_.meta["company"] = company_block(o["t"])
                 f_.meta["why"] = company_text(o["t"]) + "[판단] " + f_.meta.get("why", "")

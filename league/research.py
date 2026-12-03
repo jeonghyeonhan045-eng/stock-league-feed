@@ -437,10 +437,42 @@ def summary_ko(d) -> dict:
     if (p.get("off_high252") or 0) < -40: minus.append(f"고점 대비 {p['off_high252']:.0f}% 하락 중")
     if d.get("nextEarnings"):
         minus.append(f"실적 발표 이벤트 {d['nextEarnings'][:10]}")
+    sh, ins = d.get("short") or {}, d.get("insider") or {}
+    if sh:
+        lines.append(f"공매도 잔고: 유통주식의 {sh['pctFloat']:.1f}%" + (f", 다 갚는 데 거래일 {sh['days']:.1f}일" if sh.get("days") else "")
+                     + (f", 직전 대비 {sh['chgPct']:+.0f}%" if sh.get("chgPct") is not None else "") + (f" ({sh['date']} 기준)" if sh.get("date") else ""))
+        if sh["pctFloat"] >= 15:
+            minus.append(f"공매도 많음: 유통주식의 {sh['pctFloat']:.0f}%")
+    if ins:
+        bits = []
+        if ins.get("buyN"):
+            bits.append(f"장내 매수 {ins['buyers']}명 ${ins['buyUsd']/1e6:.2f}M")
+        if ins.get("sellUsd"):
+            bits.append(f"장내 매도 {ins['sellers']}명 ${ins['sellUsd']/1e6:.1f}M" + (f"(사전계획 아닌 매도 ${ins['sellUsdNoPlan']/1e6:.1f}M)" if ins.get("sellUsdNoPlan") != ins.get("sellUsd") else ""))
+        if bits:
+            lines.append("최근 90일 내부자: " + ", ".join(bits))
+        if ins.get("cluster"):
+            plus.append(f"내부자 여러 명이 30일 안에 장내 매수 (최근 {ins.get('lastBuy')})")
+        elif (ins.get("buyUsd") or 0) >= 1e6:
+            plus.append(f"내부자 장내 매수 ${ins['buyUsd']/1e6:.1f}M")
     return {"lines": lines, "strengths": plus, "risks": minus}
 
 
-def build(fund: dict, res: dict, hist: pd.DataFrame, vols: pd.DataFrame | None = None) -> dict:
+def flows(f: dict, ins: dict | None) -> dict:
+    """Short interest (exchange-reported twice a month, via Yahoo) and insider open-market trades
+    (SEC Form 4). Shown as facts and flags only: not part of the total until backtested."""
+    o = {}
+    if f.get("shortPctFloat") is not None:
+        sp = f["shortPctFloat"] * 100
+        o["short"] = {"pctFloat": round(sp, 1), "days": f.get("shortDays"), "date": f.get("shortDate"),
+                      "chgPct": round((f["shortShares"] / f["shortSharesPrev"] - 1) * 100, 1)
+                      if f.get("shortShares") and f.get("shortSharesPrev") else None}
+    if ins:
+        o["insider"] = {**(ins.get("sum90") or {}), "recent": (ins.get("rows") or [])[:6]}
+    return o
+
+
+def build(fund: dict, res: dict, hist: pd.DataFrame, vols: pd.DataFrame | None = None, insider: dict | None = None) -> dict:
     from .fundclean import clean_all
     fund = clean_all(fund)
     out = {}
@@ -450,6 +482,7 @@ def build(fund: dict, res: dict, hist: pd.DataFrame, vols: pd.DataFrame | None =
         c = hist[t] if t in hist.columns else None
         v = vols[t] if vols is not None and t in vols.columns else None
         out[t] = dossier(t, f, res.get(t) or {}, c, v)
+        out[t].update(flows(f, (insider or {}).get(t)))
     score_all(out)
     for d in out.values():
         d["summary"] = summary_ko(d)

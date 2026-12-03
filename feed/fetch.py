@@ -240,6 +240,9 @@ FUND_KEYS = {
     "operatingMargins": "opMargin", "returnOnEquity": "roe", "freeCashflow": "fcf", "marketCap": "mcap",
     "debtToEquity": "debtToEq", "dividendYield": "divYield", "targetMeanPrice": "target",
     "recommendationKey": "rating", "payoutRatio": "payout", "dividendRate": "divRate", "exDividendDate": "exDivDate", "numberOfAnalystOpinions": "analysts", "sector": "sector", "industry": "industry",
+    # short interest: exchange-reported (FINRA schedule, twice a month), relayed by Yahoo
+    "shortPercentOfFloat": "shortPctFloat", "shortRatio": "shortDays", "sharesShort": "shortShares",
+    "sharesShortPriorMonth": "shortSharesPrev", "dateShortInterest": "shortDate",
 }
 
 
@@ -275,6 +278,8 @@ def fetch_fundamentals():
                 return
             row = {v: info.get(k) for k, v in FUND_KEYS.items() if info.get(k) is not None}
             row["name"] = info.get("shortName") or info.get("longName")
+            if isinstance(row.get("shortDate"), (int, float)):
+                row["shortDate"] = dt.datetime.fromtimestamp(row["shortDate"], dt.timezone.utc).date().isoformat()
             cur = info.get("financialCurrency")
             if cur:
                 row["finCur"] = cur
@@ -796,7 +801,11 @@ def daily():
     write("research.json", {"updated": now_iso(), "research": res})
     try:  # the scored dossiers the live league step uses (stars, company analysis)
         from league.research import build, slim
-        dos = build(fund, res, closes, vols)
+        try:  # insider trades from the `insider` branch (feed/insider.py, SEC Form 4)
+            ins = json.loads(_raw("insider.json", "insider") or b"{}").get("tickers")
+        except Exception:
+            ins = None
+        dos = build(fund, res, closes, vols, ins)
         write("dossiers.json", {"updated": now_iso(), "dossiers": {t: slim(d) for t, d in dos.items()}})
         print("dossiers", len(dos), flush=True)
     except Exception as e:

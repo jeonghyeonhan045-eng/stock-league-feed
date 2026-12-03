@@ -29,7 +29,7 @@ from league.explain import evidence
 from league import adapt
 from league.universe import ROSTER, SECTORS, STYLE
 
-PRIVATE = ["me", "clone_hold", "clone_swing", "clone_reset", "claude", "pure_a", "pure_b", "claude_pick"]
+PRIVATE = ["me", "clone_hold", "clone_swing", "clone_reset", "claude", "pure_a", "claude_pick", "claude_value", "claude_growth", "claude_event"]
 PIDS = [p_ for p_ in ROSTER if (p_ in PRIVATE) == (A.pids == "private")]
 KST = timezone(timedelta(hours=9))
 now = datetime.now(timezone.utc); ts = now.isoformat(timespec="seconds"); kst = now.astimezone(KST)
@@ -108,7 +108,13 @@ ctx.ext_used = {t_["pid"] for t_ in state["trades"] if t_.get("side") in ("BUY",
 ctx.research = {t: {"stars": d.get("stars"), "total": (d.get("scores") or {}).get("total"),
                     "entry": (d.get("scores") or {}).get("entry"), "cycle": d.get("cycle"), "rating": d.get("rating")} for t, d in dos.items()}
 
-NEW_PF = {"claude_pick": {"name": "Claude 종목형", "style": "기업 분석으로 고른 6~8종목", "group": "pure", "color": "#6b4fd6", "order": 0.5,
+NEW_PF = {"claude_value": {"name": "Claude 가치발굴형", "style": "시장이 버린 우량주의 회복", "group": "pure", "color": "#8d4f1d", "order": 0.51,
+                           "thesis": "실적은 버티는데 걱정(AI 대체, 규제, 일회성 악재)으로 주가가 크게 빠져 과거 평균보다 훨씬 싸게 거래되는 회사를 3~5종목 골라. 왜 빠졌는지 확인하고, 그 걱정이 과하다고 볼 근거가 있을 때만 사. 회복까지 수개월~1년 기다리고, 걱정이 사실로 드러나면(매출 역성장, 가이던스 하향) 판다. 현금은 기회 대기용으로 남겨. 2026-12-03 합류."},
+          "claude_growth": {"name": "Claude 고성장형", "style": "매출 25%+ 고성장주", "group": "pure", "color": "#d6336c", "order": 0.52,
+                            "thesis": "매출이 1년에 25% 넘게, 가능하면 빨라지면서 크는 회사를 4~5종목 골라. 비싸도 성장 속도가 정당화하면 사고, 성장률이 두 분기 연속 꺾이거나 가이던스가 낮아지면 판다. 변동성이 크니 종목당 25% 이하. 2026-12-03 합류."},
+          "claude_event": {"name": "Claude 실적이벤트형", "style": "실적 서프라이즈·가이던스 상향 직후", "group": "pure", "color": "#2b8a3e", "order": 0.53,
+                           "thesis": "최근 실적에서 예상을 크게 넘기고 가이던스까지 올린 회사를 발표 후 몇 주 안에 사. 좋은 실적 뒤 주가가 한동안 더 오르는 경향(실적 후 추세)을 노려. 서프라이즈가 일회성(환급·세금 혜택)이면 제외. 다음 실적 전이나 상승 흐름이 꺾이면 팔고, 새 이벤트를 위해 현금을 넉넉히 둬. 2026-12-03 합류."},
+          "claude_pick": {"name": "Claude 종목형", "style": "기업 분석으로 고른 6~8종목", "group": "pure", "color": "#6b4fd6", "order": 0.5,
                           "thesis": "Claude가 리서치 별점 상위 종목 중에서 최근 실적, 위험, 가격을 직접 조사해 6~8종목을 고르고 업종이 겹치지 않게 나눠 담아. 규칙 대신 매번 판단과 근거를 남기고, 실적이 꺾이거나 산 이유가 깨지면 판다. 규칙대로 사는 별점형과 비교하려고 2026-12-03에 합류했고, 수익률은 이 날부터 넣은 원금 기준이야."},
           "stars": {"name": "별점형", "style": "리서치 추천도 ★4개 이상 모으기", "group": "style", "color": "#e6a700", "order": 6.6,
                     "thesis": "섹터와 상관없이 종목 리서치의 추천도(총점 60% + 지금 매수 타이밍 40%, 업황 감점 반영)가 ★4개 이상인 회사를 10개 안팎, 종목당 약 10%로 모아. 별이 2개 이하로 떨어지거나 평단 대비 손절선(변동성 반영 약 -12%)을 깨면 팔아. 실적 발표 2일 전에는 새로 사지 않아. 2026-12-02에 합류해서 수익률은 이 날부터 넣은 원금 기준이야."},
@@ -154,7 +160,7 @@ for pid, p in ports.items():
 if div_recs: print("dividends", [(r["pid"], r["t"], r["usd"]) for r in div_recs])
 
 disc = json.load(open(A.discretion)) if A.discretion and os.path.exists(A.discretion) else {}
-NAMES = {"pure_a": "Claude 순수 A", "pure_b": "Claude 순수 B", "claude_pick": "Claude 종목형"}
+NAMES = {"pure_a": "Claude 순수 A", "claude_pick": "Claude 종목형", "claude_value": "Claude 가치발굴형", "claude_growth": "Claude 고성장형", "claude_event": "Claude 실적이벤트형"}
 
 
 def news_for(t, k=3):

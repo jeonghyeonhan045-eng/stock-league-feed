@@ -574,7 +574,7 @@ def _days(a, b):
     return (date(y2, m2, d2) - date(y1, m1, d1)).days
 
 
-DECIDE = {"pure_a": discretionary, "pure_b": discretionary, "claude_pick": discretionary, "balanced": balanced, "aggressive": aggressive, "defensive": defensive, "value": value,
+DECIDE = {"pure_a": discretionary, "claude_pick": discretionary, "claude_value": discretionary, "claude_growth": discretionary, "claude_event": discretionary, "balanced": balanced, "aggressive": aggressive, "defensive": defensive, "value": value,
           "contrarian": contrarian, "smallcap": smallcap, "dividend": dividend, "stars": stars, "claude": claude_proxy, "spy": spy, "me": me,
           "clone_hold": clone_hold, "clone_swing": clone_swing, "clone_reset": clone_reset}
 DECIDE.update({k: sector(k) for k in SECTORS})

@@ -33,7 +33,7 @@ RULES = {
 }
 SECTOR_KO = {"tech": "빅테크·소프트웨어", "semis": "반도체", "health": "헬스케어", "fin": "금융", "energy": "에너지",
              "consumer": "소비재", "industrial": "산업재", "reit": "부동산·유틸리티"}
-DISCRETION = {"claude", "pure_a", "pure_b", "claude_pick", "clone_hold"}
+DISCRETION = {"claude", "pure_a", "pure_b", "claude_pick", "claude_value", "claude_growth", "claude_event", "clone_hold"}
 
 
 def rule_line(pid, reason):

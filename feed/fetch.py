@@ -181,7 +181,7 @@ def index_members():
     return meta
 
 
-UNIVERSE_SIZE = 2000
+UNIVERSE_SIZE = 3000  # 2,000 until 2026-12-09; widened for a bigger research sample
 SYMDIR = ["https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
           "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt"]
 SKIP_WORDS = ("warrant", "unit", "right", "preferred", "depositary share", "notes due", "%", "acquisition corp")

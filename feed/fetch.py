@@ -747,6 +747,47 @@ def daily():
     df = yf.download(TICKERS, period="6y", interval="1d", group_by="ticker", auto_adjust=True,
                      progress=False, threads=True, actions=True)
     closes = pd.DataFrame({t: df[t]["Close"] for t in TICKERS if t in df.columns.get_level_values(0)})
+    # Yahoo sometimes rate-limits a whole batch (12/11: 887 failed, SPY included). Retry the empty
+    # columns in small chunks, then fall back to the previous daily's columns so nothing goes blank.
+    _lv = df.columns.get_level_values(0)
+    def _empty(t):
+        return t not in closes.columns or closes[t].dropna().empty
+    miss = [t for t in TICKERS if _empty(t)]
+    if miss:
+        print("history empty", len(miss), "-> retry", flush=True)
+        for i in range(0, len(miss), 80):
+            ch = miss[i:i + 80]
+            try:
+                time.sleep(8)
+                d2 = yf.download(ch, period="6y", interval="1d", group_by="ticker", auto_adjust=True,
+                                 progress=False, threads=False, actions=True)
+            except Exception as e:
+                print("retry fail", e, flush=True); continue
+            for t in ch:
+                if t in d2.columns.get_level_values(0) and not d2[t]["Close"].dropna().empty:
+                    closes[t] = d2[t]["Close"]
+                    df = df.drop(columns=t, level=0, errors="ignore") if t in df.columns.get_level_values(0) else df
+                    df = pd.concat([df, d2[[t]]], axis=1)
+        miss = [t for t in TICKERS if _empty(t)]
+        print("history still empty after retry", len(miss), miss[:20], flush=True)
+    _prev_hist = None
+    if miss:
+        try:
+            _b = _raw("history.csv.gz", "daily")
+            if _b:
+                import io as _io
+                _prev_hist = pd.read_csv(_io.BytesIO(gzip.decompress(_b)), index_col=0)
+                _prev_hist.index = pd.to_datetime(_prev_hist.index)
+        except Exception as e:
+            print("prev history unavailable", e, flush=True)
+    if _prev_hist is not None:
+        kept = 0
+        for t in miss:
+            if t in _prev_hist.columns and not _prev_hist[t].dropna().empty:
+                closes[t] = _prev_hist[t].reindex(closes.index.union(_prev_hist.index)).reindex(closes.index); kept += 1
+        print("history filled from previous daily", kept, flush=True)
+    if "SPY" in closes.columns and closes["SPY"].dropna().empty:
+        raise SystemExit("SPY history empty -- refusing to publish a broken history.csv")
     divs = {}
     for t in TICKERS:
         if t in df.columns.get_level_values(0) and "Dividends" in df[t].columns:

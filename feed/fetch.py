@@ -788,6 +788,30 @@ def daily():
         print("history filled from previous daily", kept, flush=True)
     if "SPY" in closes.columns and closes["SPY"].dropna().empty:
         raise SystemExit("SPY history empty -- refusing to publish a broken history.csv")
+    # 12/16, 12/18: columns were filled but the LAST day was missing for most names (Yahoo served a
+    # stale bar). Re-ask those names for a short window and patch the recent rows.
+    if len(closes.index):
+        last = closes.index.max()
+        lack = [t for t in TICKERS if t in closes.columns and pd.isna(closes[t].get(last)) and not closes[t].dropna().empty]
+        if len(lack) > 0.05 * len(TICKERS):
+            print("last day", last.date(), "missing for", len(lack), "-> short retry", flush=True)
+            fixed = 0
+            for i in range(0, len(lack), 100):
+                ch = lack[i:i + 100]
+                try:
+                    time.sleep(6)
+                    d3 = yf.download(ch, period="1mo", interval="1d", group_by="ticker", auto_adjust=True,
+                                     progress=False, threads=False)
+                except Exception as e:
+                    print("short retry fail", e, flush=True); continue
+                for t in ch:
+                    if t in d3.columns.get_level_values(0):
+                        s = d3[t]["Close"].dropna()
+                        if len(s):
+                            closes.loc[s.index.intersection(closes.index), t] = s.loc[s.index.intersection(closes.index)]
+                            if not pd.isna(closes[t].get(last)):
+                                fixed += 1
+            print("last day patched", fixed, "of", len(lack), flush=True)
     divs = {}
     for t in TICKERS:
         if t in df.columns.get_level_values(0) and "Dividends" in df[t].columns:

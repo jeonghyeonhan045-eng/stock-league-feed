@@ -791,10 +791,17 @@ def daily():
     # 12/16, 12/18: columns were filled but the LAST day was missing for most names (Yahoo served a
     # stale bar). Re-ask those names for a short window and patch the recent rows.
     if len(closes.index):
+        n = max(1, len([t for t in TICKERS if t in closes.columns]))
+        cov = closes.notna().sum(axis=1) / n
+        # drop junk trailing rows (weekend bar for a handful of names)
+        while len(cov) and cov.iloc[-1] < 0.05:
+            print("dropping sparse row", closes.index[-1].date(), int(cov.iloc[-1] * n), flush=True)
+            closes = closes.iloc[:-1]; cov = cov.iloc[:-1]
         last = closes.index.max()
-        lack = [t for t in TICKERS if t in closes.columns and pd.isna(closes[t].get(last)) and not closes[t].dropna().empty]
-        if len(lack) > 0.05 * len(TICKERS):
-            print("last day", last.date(), "missing for", len(lack), "-> short retry", flush=True)
+        recent = [d for d in closes.index[-3:] if cov.loc[d] < 0.9]
+        lack = sorted({t for d in recent for t in TICKERS if t in closes.columns and pd.isna(closes.at[d, t]) and not closes[t].dropna().empty})
+        if lack:
+            print("recent rows", [str(d.date()) for d in recent], "missing", len(lack), "-> short retry", flush=True)
             fixed = 0
             for i in range(0, len(lack), 100):
                 ch = lack[i:i + 100]
@@ -807,9 +814,10 @@ def daily():
                 for t in ch:
                     if t in d3.columns.get_level_values(0):
                         s = d3[t]["Close"].dropna()
-                        if len(s):
-                            closes.loc[s.index.intersection(closes.index), t] = s.loc[s.index.intersection(closes.index)]
-                            if not pd.isna(closes[t].get(last)):
+                        idx = s.index.intersection(closes.index)
+                        if len(idx):
+                            closes.loc[idx, t] = s.loc[idx]
+                            if not pd.isna(closes.at[last, t]):
                                 fixed += 1
             print("last day patched", fixed, "of", len(lack), flush=True)
     divs = {}

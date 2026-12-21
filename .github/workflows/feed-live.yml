@@ -6,6 +6,12 @@ on:
   schedule:
     - cron: "55 8 * * 1-5"    # 17:55 KST  pre-market
     - cron: "35 14 * * 1-5"   # 23:35 KST  regular
+    # GitHub delays/drops scheduled runs (Mondays 12/14, 12/21 never started). Extra
+    # kicks during the session; a newer run cancels the older one and keeps looping.
+    - cron: "7 13 * * 1-5"
+    - cron: "47 14 * * 1-5"
+    - cron: "17 16 * * 1-5"
+    - cron: "47 17 * * 1-5"
     - cron: "15 20 * * 1-5"   # 05:15 KST  close + after-hours
   workflow_dispatch:
     inputs:

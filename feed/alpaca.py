@@ -59,6 +59,32 @@ def snapshots(symbols, session_label):
     return out
 
 
+def daily_closes(symbols, day):
+    """ticker -> close for one trading day (YYYY-MM-DD) from Alpaca 1Day bars."""
+    out = {}
+    syms = [s for s in symbols if not s.startswith("^") and "=" not in s]
+    for i in range(0, len(syms), 200):
+        chunk = [s.replace("-", ".") for s in syms[i:i + 200]]
+        token = None
+        while True:
+            p = {"symbols": ",".join(chunk), "timeframe": "1Day", "start": day, "end": day,
+                 "feed": FEED, "adjustment": "all", "limit": 10000}
+            if token:
+                p["page_token"] = token
+            try:
+                js = _get("/v2/stocks/bars", p)
+            except Exception as e:
+                print("alpaca bars chunk failed", str(e)[:120], flush=True); break
+            for sym, bs in (js.get("bars") or {}).items():
+                for b in bs or []:
+                    if str(b.get("t", ""))[:10] == day and b.get("c"):
+                        out[sym.replace(".", "-")] = round(float(b["c"]), 4)
+            token = js.get("next_page_token")
+            if not token:
+                break
+    return out
+
+
 def news(symbols, days=3, limit_total=3000):
     """ticker -> [{title, url, source, time}] from Alpaca's news API (Benzinga), last `days` days."""
     out = {}

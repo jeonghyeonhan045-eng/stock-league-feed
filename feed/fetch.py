@@ -13,6 +13,7 @@ Outputs (in ./out, pushed to the `data` branch):
   news.json        recent headlines per ticker (Yahoo Finance)
 """
 from __future__ import annotations
+import zoneinfo
 import argparse, datetime as dt, gzip, json, os, subprocess, sys, time
 from pathlib import Path
 
@@ -820,6 +821,24 @@ def daily():
                             if not pd.isna(closes.at[last, t]):
                                 fixed += 1
             print("last day patched", fixed, "of", len(lack), flush=True)
+        # 12/23: a daily run that finished mid-session wrote today's unfinished bar as a close and
+        # left 12/22 nearly empty. Never keep today's row before the close.
+        _et = dt.datetime.now(zoneinfo.ZoneInfo("America/New_York"))
+        if len(closes.index) and closes.index[-1].date() >= _et.date() and (_et.hour, _et.minute) < (16, 20):
+            print("dropping unfinished today row", closes.index[-1].date(), flush=True)
+            closes = closes.iloc[:-1]
+        # Still thin? fill the last rows from Alpaca daily bars (IEX close) so the league never trades on a hole.
+        if len(closes.index) and alpaca.enabled():
+            n = max(1, len([t for t in TICKERS if t in closes.columns]))
+            for d in list(closes.index[-3:]):
+                c = closes.loc[d].notna().sum() / n
+                if c >= 0.9:
+                    continue
+                need = [t for t in TICKERS if t in closes.columns and pd.isna(closes.at[d, t])]
+                bars = alpaca.daily_closes(need, d.strftime("%Y-%m-%d"))
+                for t, v in bars.items():
+                    closes.at[d, t] = v
+                print("alpaca filled", d.date(), len(bars), "of", len(need), flush=True)
     divs = {}
     for t in TICKERS:
         if t in df.columns.get_level_values(0) and "Dividends" in df[t].columns:
